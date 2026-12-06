@@ -13,6 +13,7 @@ import { loadEnv, log, required } from '../shared/env.mjs'
 import { UsageLimitError } from './claude.mjs'
 import { startEmbedder } from './embedder.mjs'
 import { handleExtract } from './extract.mjs'
+import { handleHint, handleSolution } from './train.mjs'
 import { windowState } from './schedule.mjs'
 
 loadEnv()
@@ -23,8 +24,10 @@ const db = createClient(`https://${required('SUPABASE_PROJECT_REF')}.supabase.co
   // Node 20 has no built-in WebSocket.
   realtime: { transport: /** @type {any} */ (WebSocket) },
 })
-const HANDLERS = { extract: handleExtract }
-const VERSION = '2'
+const HANDLERS = { extract: handleExtract, hint: handleHint, solution: handleSolution }
+// Users wait for these: they go first and run at any hour.
+const INTERACTIVE = ['hint', 'solution']
+const VERSION = '3'
 
 let busy = false
 let pausedUntil = 0
@@ -84,8 +87,11 @@ async function tick() {
   try {
     for (;;) {
       if (Date.now() < pausedUntil) return
-      const mode = await extractMode()
-      const { data, error } = await db.rpc('claim_job', { p_types: Object.keys(HANDLERS), p_only_now: mode.onlyNow })
+      let { data, error } = await db.rpc('claim_job', { p_types: INTERACTIVE, p_only_now: false })
+      if (!error && !data?.length) {
+        const mode = await extractMode()
+        ;({ data, error } = await db.rpc('claim_job', { p_types: ['extract'], p_only_now: mode.onlyNow }))
+      }
       if (error) { log.error('claim_job:', error.message); return }
       const job = data?.[0]
       if (!job) return

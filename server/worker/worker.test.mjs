@@ -8,6 +8,7 @@ import { fill, readExamOutput, readSolutionOutput } from './extract.mjs'
 import { garbledCount } from './pdf.mjs'
 import { exerciseText } from '../shared/embed.mjs'
 import { windowState } from './schedule.mjs'
+import { readHints, readSolution } from './train.mjs'
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'worker-test-'))
 const LONG = 'Soit $f$ la fonction définie sur $\\mathbb{R}$ par $f(x) = e^{-x^2}$. **Q 1.** Montrer que…'
@@ -71,4 +72,21 @@ test('night window, winter and summer time', () => {
 test('indexed text: title, chapter, notions, then the start of the statement', () => {
   const t = exerciseText({ title: 'Titre', notions: ['a', 'b'], statement_latex: 'x'.repeat(2000) }, 'Chapitre', 500)
   assert.equal(t, 'Titre\nChapitre\na, b\n\n' + 'x'.repeat(500))
+})
+
+test('hints: exactly three, non-empty', () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'hints-'))
+  fs.writeFileSync(path.join(d, 'hints.json'), JSON.stringify({ hints: ['piste '.repeat(5), 'méthode '.repeat(5), 'coup de pouce '.repeat(3)] }))
+  assert.equal(readHints(d).length, 3)
+  fs.writeFileSync(path.join(d, 'hints.json'), JSON.stringify({ hints: ['a', 'b'] }))
+  assert.throws(() => readHints(d), /3 indices/)
+})
+
+test('solution parts are joined in numeric order', () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sol-'))
+  fs.writeFileSync(path.join(d, 'solution-10.md'), 'C'.repeat(60))
+  fs.writeFileSync(path.join(d, 'solution-2.md'), 'B'.repeat(60))
+  fs.writeFileSync(path.join(d, 'solution-1.md'), 'A'.repeat(60))
+  assert.equal(readSolution(d), ['A', 'B', 'C'].map((c) => c.repeat(60)).join('\n\n'))
+  assert.throws(() => readSolution(fs.mkdtempSync(path.join(os.tmpdir(), 'sol-'))), /absent/)
 })

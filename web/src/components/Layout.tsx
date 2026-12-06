@@ -10,6 +10,7 @@ export function Layout() {
         <nav className="nav" aria-label="Navigation principale">
           <NavLink to="/" end>Accueil</NavLink>
           <NavLink to="/recherche">Recherche</NavLink>
+          <NavLink to="/couverture">Couverture</NavLink>
           {profile?.is_admin && <NavLink to="/admin">Admin</NavLink>}
           <NavLink to="/profil">{profile ? profile.username : 'Profil'}</NavLink>
         </nav>

@@ -6,6 +6,8 @@ import { Admin } from './pages/Admin'
 import { Validate } from './pages/Validate'
 import { Search } from './pages/Search'
 import { ExercisePage } from './pages/ExercisePage'
+import { Coverage } from './pages/Coverage'
+import { ExamPage } from './pages/ExamPage'
 import { AuthGate } from './pages/AuthGate'
 import { Home } from './pages/Home'
 import { Profile } from './pages/Profile'
@@ -28,6 +30,8 @@ function Routed() {
         <Route index element={<Home />} />
         <Route path="recherche" element={<Search />} />
         <Route path="exercice/:id" element={<ExercisePage />} />
+        <Route path="couverture" element={<Coverage />} />
+        <Route path="epreuve/:id" element={<ExamPage />} />
         <Route path="profil" element={<Profile />} />
         <Route path="admin" element={<AdminOnly><Admin /></AdminOnly>} />
         <Route path="admin/valider/:examId" element={<AdminOnly><Validate /></AdminOnly>} />

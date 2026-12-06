@@ -64,6 +64,11 @@ cd web && npm install && npm run dev   # http://localhost:5173/annales-tsi/
   each exercise (~4 s each) and gives way to search queries (10 min quiet period). The file server's
   `POST /embed` encodes queries (~0.3 s). Search: SQL function `search_exercises` (French full text without
   accents + pgvector, reciprocal rank fusion); without the PC the site falls back to full text.
+- Training jobs (`hint`, `solution`) are created from the exercise page and run at any hour, before
+  extraction jobs. Hints: 3 levels generated at once and cached for everyone. Generated solutions are
+  shared at once with the "Généré par Claude, à vérifier" banner (no duplicate generation). A trigger on
+  `jobs` refuses duplicates, unknown exercises and requests over `app_settings.job_daily_limits`
+  (default 20 hint requests and 5 solutions per user per day; the admin has no limit).
 - After changing server code: `systemctl --user restart annales-files`.
 - Tests: `cd server && npm test` (local) or
   `FILES_TEST_PUBLIC_URL=https://annales.tail49bd5a.ts.net npm test` (through the funnel).
