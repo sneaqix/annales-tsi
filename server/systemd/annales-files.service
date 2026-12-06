@@ -1,0 +1,24 @@
+# Annales TSI file server (server/file-server/index.mjs), as a systemd *user* service.
+# Install (no sudo needed once lingering is on, see server/install-root.sh):
+#   mkdir -p ~/.config/systemd/user && cp server/systemd/annales-files.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now annales-files
+# Logs: journalctl --user -u annales-files -f     (errors only: add -p warning)
+[Unit]
+Description=Annales TSI : serveur de fichiers PDF
+StartLimitIntervalSec=600
+StartLimitBurst=10
+
+[Service]
+Type=simple
+WorkingDirectory=%h/annales-tsi/server
+EnvironmentFile=%h/.config/annales-tsi/.env
+Environment=NODE_ENV=production FILES_ROOT=/srv/annales FILES_PORT=8787 FILES_HOST=127.0.0.1
+ExecStart=/usr/bin/node %h/annales-tsi/server/file-server/index.mjs
+Restart=always
+RestartSec=5
+TimeoutStopSec=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target

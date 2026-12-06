@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { MathText } from '../components/MathText'
+import { useFileServerState } from '../lib/fileServer'
 import { supabase } from '../lib/supabase'
 
 interface Chapter { id: number; subject_code: string; year: number; position: number; theme: string | null; title: string }
@@ -14,6 +15,7 @@ export function Home() {
   const [chapters, setChapters] = useState<Chapter[]>([])
   const [counts, setCounts] = useState<{ exams: number; exercises: number } | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const pc = useFileServerState()
 
   useEffect(() => {
     Promise.all([
@@ -43,7 +45,10 @@ export function Home() {
             <p className="big">{error ? 'Lecture impossible' : 'Chargement…'}</p>
           )}
         </div>
-        <span className="chip">Étape 1 : squelette</span>
+        <span className={'chip ' + (pc === 'online' ? 'ok' : pc === 'offline' ? 'error' : '')}
+          title="Le PC sert les PDF originaux, la recherche par sens et l’assistant.">
+          {pc === 'online' ? 'PC en ligne' : pc === 'offline' ? 'PC hors ligne' : 'PC : vérification…'}
+        </span>
       </section>
       {error && <p className="status error">{error}</p>}
       {counts?.exams === 0 && (
