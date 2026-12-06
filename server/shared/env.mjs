@@ -27,9 +27,11 @@ export function required(name) {
   return v
 }
 
-/** One line per event, prefixed with a level; journald adds the timestamp. */
+// Under systemd (JOURNAL_STREAM is set), a "<N>" prefix gives the line its syslog priority,
+// so `journalctl -p warning` shows warnings and errors only. journald adds the timestamp.
+const J = Boolean(process.env.JOURNAL_STREAM)
 export const log = {
-  /** @param {...unknown} a */ info: (...a) => console.log('[info]', ...a),
-  /** @param {...unknown} a */ warn: (...a) => console.warn('[warn]', ...a),
-  /** @param {...unknown} a */ error: (...a) => console.error('[error]', ...a),
+  /** @param {...unknown} a */ info: (...a) => console.log(J ? '<6>' : '[info]', ...a),
+  /** @param {...unknown} a */ warn: (...a) => console.warn(J ? '<4>' : '[warn]', ...a),
+  /** @param {...unknown} a */ error: (...a) => console.error(J ? '<3>' : '[error]', ...a),
 }
