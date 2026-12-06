@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { HashRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { Layout } from './components/Layout'
 import { AuthProvider, useAuth } from './lib/auth'
@@ -6,8 +7,15 @@ import { AuthGate } from './pages/AuthGate'
 import { Home } from './pages/Home'
 import { Profile } from './pages/Profile'
 
+// Waits for the profile before deciding, so reloading #/admin does not bounce the admin home.
+function AdminOnly({ children }: { children: ReactNode }) {
+  const { profile } = useAuth()
+  if (!profile) return <p className="status">Chargement…</p>
+  return profile.is_admin ? <>{children}</> : <Navigate to="/" replace />
+}
+
 function Routed() {
-  const { session, profile, loading } = useAuth()
+  const { session, loading } = useAuth()
   if (loading) return <p className="status loading">Chargement…</p>
   // Nothing is reachable without an account.
   if (!session) return <AuthGate />
@@ -16,7 +24,7 @@ function Routed() {
       <Route element={<Layout />}>
         <Route index element={<Home />} />
         <Route path="profil" element={<Profile />} />
-        {profile?.is_admin && <Route path="admin" element={<Admin />} />}
+        <Route path="admin" element={<AdminOnly><Admin /></AdminOnly>} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>

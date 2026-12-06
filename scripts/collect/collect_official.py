@@ -274,16 +274,44 @@ def store_pdf(url, rel):
     return hashlib.sha256(data).hexdigest()
 
 
+def parse_duration(text):
+    """Duration in minutes from a paper's first page, or None.
+
+    Handles "Durée : 4 heures", "4 heures 30", "3 h 30" and, on older CCINP papers,
+    a time slot such as "Mardi 30 avril : 8 h - 12 h".
+    """
+    t = " ".join(text.split())
+    m = re.search(r"dur[ée]e\s*:?\s*(\d)\s*(?:heures?|h)\s*(\d{2})?", t, re.I)
+    if not m:
+        slot = re.search(r"\b(\d{1,2})\s*h\s*(\d{2})?\s*[-–à]\s*(\d{1,2})\s*h\s*(\d{2})?\b", t)
+        if slot:
+            start = int(slot.group(1)) * 60 + int(slot.group(2) or 0)
+            end = int(slot.group(3)) * 60 + int(slot.group(4) or 0)
+            if 60 <= end - start <= 360:
+                return end - start
+        m = re.search(r"\b(\d)\s*(?:par\s*)?heures?\b\s*(\d{2})?", t, re.I)
+    if not m:
+        return None
+    minutes = int(m.group(1)) * 60 + int(m.group(2) or 0)
+    return minutes if 60 <= minutes <= 360 else None
+
+
 def duration_minutes(path):
-    """Reads '4 heures' / '3 h 30' on the first page of a paper."""
+    """Reads the duration on the first page of a paper (optional metadata)."""
     try:
         text = subprocess.run(["pdftotext", "-l", "1", path, "-"], capture_output=True, text=True, timeout=60).stdout
     except Exception:  # noqa: BLE001 - optional metadata
         return None
-    m = re.search(r"\b(\d)\s*(?:heures?|h)\s*(\d{2})?\b", text, re.I)
-    if not m:
-        return None
-    return int(m.group(1)) * 60 + int(m.group(2) or 0)
+    return parse_duration(text)
+
+
+def refresh_durations():
+    """Recomputes durations from the stored files (no network request)."""
+    for e in rest("GET", "/rest/v1/exams?select=id,bank_code,year,epreuve_key,local_pdf_path,duration_minutes&local_pdf_path=not.is.null"):
+        d = duration_minutes(os.path.join(ROOT, e["local_pdf_path"]))
+        if d != e["duration_minutes"]:
+            rest("PATCH", f"/rest/v1/exams?id=eq.{e['id']}", {"duration_minutes": d})
+        print(f"  {e['bank_code']:8} {e['year']} {e['epreuve_key']:18} {d if d else '?'}")
 
 
 # ---------------------------------------------------------------------------
@@ -296,7 +324,11 @@ def main():
     ap.add_argument("--subjects", default="maths,physique-chimie")
     ap.add_argument("--banks", default="ccinp,centrale")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--refresh-durations", action="store_true", help="recompute durations from stored files and exit")
     args = ap.parse_args()
+    if args.refresh_durations:
+        refresh_durations()
+        return 0
     y0, y1 = (int(x) for x in args.years.split("-")) if "-" in args.years else (int(args.years),) * 2
     subjects, banks = set(args.subjects.split(",")), set(args.banks.split(","))
 
