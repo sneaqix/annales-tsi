@@ -131,6 +131,8 @@ function corsHeaders(/** @type {http.IncomingMessage} */ req) {
     'Access-Control-Allow-Headers': 'Authorization, Range, Content-Type',
     'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Content-Disposition',
     'Access-Control-Max-Age': '600',
+    // Devices on the tailnet reach this server on a private address; Chrome then asks for this.
+    'Access-Control-Allow-Private-Network': 'true',
     Vary: 'Origin',
   }
 }
