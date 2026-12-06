@@ -1,9 +1,21 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { Link } from 'react-router-dom'
 import { openPdf, uploadDocument, useFileServerState, type UploadParams } from '../lib/fileServer'
 import { supabase } from '../lib/supabase'
-import { KIND_LABELS, SOURCE_LABELS, type Bank, type DocumentRow, type Exam } from '../lib/types'
+import { KIND_LABELS, SOURCE_LABELS, type Bank, type DocumentRow, type Exam, type Job } from '../lib/types'
 
 // Admin page: collected papers (bank x year x paper) and manual import of documents.
+
+type ExStats = Record<number, { total: number; validated: number }>
+
+const activeJob = (jobs: Job[], key: 'exam_id' | 'document_id', id: number) =>
+  jobs.find((j) => Number(j.payload[key]) === id && (j.status === 'queued' || j.status === 'running'))
+
+async function queueExtract(payload: Record<string, unknown>): Promise<string | null> {
+  const { error } = await supabase.from('jobs').insert({ type: 'extract', payload })
+  if (!error) return null
+  return /duplicate|unique/i.test(error.message) ? 'Déjà en file.' : error.message
+}
 
 const IMPORT_SOURCES = ['ups', 'upsti', 'prof', 'cahier_de_prepa', 'doc_solus', 'me', 'other'] as const
 
@@ -11,19 +23,33 @@ function useAdminData() {
   const [banks, setBanks] = useState<Bank[]>([])
   const [exams, setExams] = useState<Exam[]>([])
   const [docs, setDocs] = useState<DocumentRow[]>([])
+  const [exStats, setExStats] = useState<ExStats>({})
+  const [jobs, setJobs] = useState<Job[]>([])
   const [error, setError] = useState<string | null>(null)
   const reload = useCallback(async () => {
-    const [b, e, d] = await Promise.all([
+    const [b, e, d, x, j] = await Promise.all([
       supabase.from('banks').select('*').order('code'),
       supabase.from('exams').select('*').order('year', { ascending: false }).order('epreuve_key'),
       supabase.from('documents').select('*').order('created_at', { ascending: false }),
+      supabase.from('exercises').select('exam_id, status'),
+      supabase.from('jobs').select('*').eq('type', 'extract').order('id', { ascending: false }).limit(200),
     ])
-    const err = b.error || e.error || d.error
+    const err = b.error || e.error || d.error || x.error || j.error
     if (err) { setError(err.message); return }
-    setBanks(b.data as Bank[]); setExams(e.data as Exam[]); setDocs(d.data as DocumentRow[])
+    const stats: ExStats = {}
+    for (const r of x.data as { exam_id: number; status: string }[]) {
+      stats[r.exam_id] ??= { total: 0, validated: 0 }
+      stats[r.exam_id].total++
+      if (r.status === 'validated') stats[r.exam_id].validated++
+    }
+    setBanks(b.data as Bank[]); setExams(e.data as Exam[]); setDocs(d.data as DocumentRow[]); setExStats(stats); setJobs(j.data as Job[])
   }, [])
-  useEffect(() => { reload() }, [reload])
-  return { banks, exams, docs, error, reload }
+  useEffect(() => {
+    reload()
+    const t = setInterval(reload, 20_000)   // follow the worker while the page is open
+    return () => clearInterval(t)
+  }, [reload])
+  return { banks, exams, docs, exStats, jobs, error, reload }
 }
 
 function PdfButton({ path, label, disabled }: { path: string; label: string; disabled?: boolean }) {
@@ -36,7 +62,7 @@ function PdfButton({ path, label, disabled }: { path: string; label: string; dis
   )
 }
 
-function Coverage({ banks, exams, docs, pcOnline }: { banks: Bank[]; exams: Exam[]; docs: DocumentRow[]; pcOnline: boolean }) {
+function Coverage({ banks, exams, docs, pcOnline, exStats, jobs, onChange }: { banks: Bank[]; exams: Exam[]; docs: DocumentRow[]; pcOnline: boolean; exStats: ExStats; jobs: Job[]; onChange: () => void }) {
   return (
     <>
       {banks.map((bank) => {
@@ -71,6 +97,7 @@ function Coverage({ banks, exams, docs, pcOnline }: { banks: Bank[]; exams: Exam
                                 ? <PdfButton path={`/files/exam/${ex.id}/report`} label="Rapport" disabled={!pcOnline} />
                                 : <span className="tag missing">pas de rapport</span>}
                               <span className={'tag ' + (n ? 'ok' : 'missing')}>{n ? `${n} corrigé${n > 1 ? 's' : ''}` : 'pas de corrigé'}</span>
+                              <ExtractState exam={ex} stats={exStats[ex.id]} job={activeJob(jobs, 'exam_id', ex.id)} onChange={onChange} />
                               {ex.duration_minutes && <span className="tag">{Math.floor(ex.duration_minutes / 60)} h{ex.duration_minutes % 60 ? String(ex.duration_minutes % 60).padStart(2, '0') : ''}</span>}
                             </div>
                           </td>
@@ -85,6 +112,93 @@ function Coverage({ banks, exams, docs, pcOnline }: { banks: Bank[]; exams: Exam
         )
       })}
     </>
+  )
+}
+
+function ExtractState({ exam, stats, job, onChange }: { exam: Exam; stats?: { total: number; validated: number }; job?: Job; onChange: () => void }) {
+  if (stats?.total) {
+    const done = stats.validated === stats.total
+    return <Link className={'tag link ' + (done ? 'ok' : 'warn')} to={`/admin/valider/${exam.id}`}>{done ? `${stats.total} exos validés` : `valider ${stats.total - stats.validated}/${stats.total}`}</Link>
+  }
+  if (job) return <span className="tag">{job.status === 'running' ? 'extraction en cours…' : (job.payload.now ? 'en file (maintenant)' : 'en file (nuit)')}</span>
+  if (!exam.local_pdf_path) return null
+  return (
+    <button type="button" className="ghost small" title="Extraire ce sujet sans attendre la nuit"
+      onClick={async () => { const e = await queueExtract({ exam_id: exam.id, now: true }); if (e) alert(e); onChange() }}>
+      Extraire
+    </button>
+  )
+}
+
+function ExtractionPanel({ exams, exStats, jobs, onChange }: { exams: Exam[]; exStats: ExStats; jobs: Job[]; onChange: () => void }) {
+  const [hb, setHb] = useState<{ at: string; model: string; busy: boolean; paused_until: string | null } | null>(null)
+  const [win, setWin] = useState<{ start_hour: number; end_hour: number; per_night: number } | null>(null)
+  const [msg, setMsg] = useState<string | null>(null)
+  useEffect(() => {
+    supabase.from('app_settings').select('key, value').in('key', ['worker_heartbeat', 'extract_window']).then(({ data }) => {
+      for (const r of data ?? []) {
+        if (r.key === 'worker_heartbeat') setHb(r.value)
+        if (r.key === 'extract_window') setWin(r.value)
+      }
+    })
+  }, [jobs])
+  const alive = hb && Date.now() - new Date(hb.at).getTime() < 3 * 60_000
+  const pending = exams.filter((e) => e.local_pdf_path && !exStats[e.id]?.total && !activeJob(jobs, 'exam_id', e.id))
+  const queued = jobs.filter((j) => j.status === 'queued').length
+  const recent = jobs.filter((j) => j.status !== 'queued').slice(0, 12)
+  const label = (j: Job) => {
+    const e = exams.find((x) => x.id === Number(j.payload.exam_id ?? j.result?.exam_id))
+    const base = e ? `${e.bank_code === 'ccinp' ? 'CCINP' : 'Centrale'} ${e.year} · ${e.epreuve_label}` : `tâche ${j.id}`
+    return j.payload.document_id ? `Corrigé · ${base}` : base
+  }
+
+  async function queueAll() {
+    if (!confirm(`Mettre en file ${pending.length} sujet(s) ? Ils seront traités la nuit, ${win?.per_night ?? 6} par nuit.`)) return
+    let n = 0
+    for (const e of pending) if (!(await queueExtract({ exam_id: e.id }))) n++
+    setMsg(`${n} sujet(s) mis en file.`)
+    onChange()
+  }
+
+  return (
+    <section className="panel">
+      <h2>Extraction</h2>
+      <p className="sub">
+        Worker : {alive ? <strong className="ok-text">en ligne</strong> : <strong className="error-text">hors ligne</strong>}
+        {hb && <> · modèle {hb.model}{hb.busy ? ' · au travail' : ''}{hb.paused_until ? ` · en pause (limite d’abonnement) jusqu’à ${new Date(hb.paused_until).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}` : ''}</>}
+      </p>
+      {win && <p className="legend">La nuit de {win.start_hour} h à {win.end_hour} h, {win.per_night} sujets au plus. Le bouton « Extraire » d’un sujet passe tout de suite.</p>}
+      <div className="row-actions">
+        <button type="button" className="primary small" disabled={!pending.length} onClick={queueAll}>
+          Mettre en file les sujets non extraits ({pending.length})
+        </button>
+        <span className="legend">{queued} en file{msg ? ` · ${msg}` : ''}</span>
+      </div>
+      {recent.length > 0 && (
+        <ul className="job-list">
+          {recent.map((j) => {
+            const r = j.result ?? {}
+            return (
+              <li key={j.id} className={j.status}>
+                <div>
+                  <strong>{label(j)}</strong>
+                  <span className="legend">
+                    {j.status === 'done' && `${r.exercises ?? r.solutions} ${r.kind === 'solution' ? 'corrigé(s)' : 'exercice(s)'} · ${Math.round(Number(r.duration_ms) / 1000)} s · ${r.model} · ≈ ${Number(r.cost_usd ?? 0).toFixed(2)} $ équivalent API${Number(r.images) ? ` · ${r.images} image(s)` : ''}`}
+                    {j.status === 'running' && 'en cours…'}
+                    {j.status === 'error' && `échec : ${j.error}`}
+                    {' · '}{new Date(j.updated_at).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}
+                  </span>
+                  {j.status === 'done' && typeof r.notes === 'string' && r.notes.trim() && (
+                    <details className="notes"><summary>Remarques de Claude</summary><p>{r.notes}</p></details>
+                  )}
+                </div>
+                {j.status === 'done' && r.exam_id ? <Link className="button ghost small" to={`/admin/valider/${r.exam_id}`}>Valider</Link> : null}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </section>
   )
 }
 
@@ -197,7 +311,7 @@ function ImportForm({ banks, exams, onDone, pcOnline }: { banks: Bank[]; exams: 
   )
 }
 
-function DocumentList({ exams, docs, pcOnline }: { exams: Exam[]; docs: DocumentRow[]; pcOnline: boolean }) {
+function DocumentList({ exams, docs, pcOnline, jobs, onChange }: { exams: Exam[]; docs: DocumentRow[]; pcOnline: boolean; jobs: Job[]; onChange: () => void }) {
   if (!docs.length) return null
   const examLabel = (id: number | null) => {
     const e = exams.find((x) => x.id === id)
@@ -217,7 +331,13 @@ function DocumentList({ exams, docs, pcOnline }: { exams: Exam[]; docs: Document
                 {d.source_url && <> · <a href={d.source_url} target="_blank" rel="noreferrer">source</a></>}
               </span>
             </div>
-            <PdfButton path={`/files/document/${d.id}`} label="Ouvrir" disabled={!pcOnline} />
+            <div className="row-actions">
+              {d.kind === 'solution' && (activeJob(jobs, 'document_id', d.id)
+                ? <span className="tag">extraction en file</span>
+                : <button type="button" className="ghost small" title="Découper ce corrigé et le rattacher aux exercices"
+                    onClick={async () => { const e = await queueExtract({ document_id: d.id, now: true }); if (e) alert(e); onChange() }}>Extraire</button>)}
+              <PdfButton path={`/files/document/${d.id}`} label="Ouvrir" disabled={!pcOnline} />
+            </div>
           </li>
         ))}
       </ul>
@@ -226,7 +346,7 @@ function DocumentList({ exams, docs, pcOnline }: { exams: Exam[]; docs: Document
 }
 
 export function Admin() {
-  const { banks, exams, docs, error, reload } = useAdminData()
+  const { banks, exams, docs, exStats, jobs, error, reload } = useAdminData()
   const pc = useFileServerState()
   const pcOnline = pc === 'online'
   const withPdf = exams.filter((e) => e.local_pdf_path).length
@@ -240,9 +360,10 @@ export function Admin() {
         <span className={'chip ' + (pcOnline ? 'ok' : pc === 'offline' ? 'error' : '')}>{pcOnline ? 'PC en ligne' : pc === 'offline' ? 'PC hors ligne' : 'PC : vérification…'}</span>
       </section>
       {error && <p className="status error">{error}</p>}
+      <ExtractionPanel exams={exams} exStats={exStats} jobs={jobs} onChange={reload} />
       <ImportForm banks={banks} exams={exams} onDone={reload} pcOnline={pcOnline} />
-      <DocumentList exams={exams} docs={docs} pcOnline={pcOnline} />
-      <Coverage banks={banks} exams={exams} docs={docs} pcOnline={pcOnline} />
+      <DocumentList exams={exams} docs={docs} pcOnline={pcOnline} jobs={jobs} onChange={reload} />
+      <Coverage banks={banks} exams={exams} docs={docs} pcOnline={pcOnline} exStats={exStats} jobs={jobs} onChange={reload} />
     </>
   )
 }

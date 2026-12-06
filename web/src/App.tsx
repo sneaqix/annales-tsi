@@ -3,6 +3,7 @@ import { HashRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { Layout } from './components/Layout'
 import { AuthProvider, useAuth } from './lib/auth'
 import { Admin } from './pages/Admin'
+import { Validate } from './pages/Validate'
 import { AuthGate } from './pages/AuthGate'
 import { Home } from './pages/Home'
 import { Profile } from './pages/Profile'
@@ -25,6 +26,7 @@ function Routed() {
         <Route index element={<Home />} />
         <Route path="profil" element={<Profile />} />
         <Route path="admin" element={<AdminOnly><Admin /></AdminOnly>} />
+        <Route path="admin/valider/:examId" element={<AdminOnly><Validate /></AdminOnly>} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>

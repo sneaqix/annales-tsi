@@ -14,6 +14,7 @@ Signup requires a secret code.
 | `scripts/test-auth-rls.py` | End-to-end checks of signup and RLS against the real project (creates and deletes `test-*` accounts) |
 | `scripts/collect/collect_official.py` | Downloads official TSI papers and jury reports (CCINP, Centrale-Supélec) into `/srv/annales` and fills `exams`; polite, idempotent |
 | `server/file-server/` | PDF file server on the home server (JWT + RLS checks), exposed with Tailscale Funnel |
+| `server/worker/` | Worker: runs `jobs` with Claude Code headless (`claude -p`, sandboxed). Extraction: PDF text layer extracted locally (pdftotext), images only for unreadable pages; settings in `server/worker/config.json` (model: `sonnet`) |
 | `server/systemd/` | systemd *user* units; `server/install-root.sh` is the one-time root setup |
 
 ## Secrets
@@ -50,6 +51,13 @@ cd web && npm install && npm run dev   # http://localhost:5173/annales-tsi/
   (`--years 2018-2026 --subjects maths,physique-chimie` by default). Safe to run again.
 - Upload: `POST /upload/document` (admin page); shared documents need the admin, private ones go
   to `private/<user id>/` and are visible to their owner only.
+- Worker: `systemctl --user status annales-worker`, logs `journalctl --user -u annales-worker -f`.
+  Model and PDF thresholds: `server/worker/config.json` (restart after a change). Night window and papers
+  per night: `app_settings.extract_window` (default 1 h - 7 h Europe/Paris, 6 per night). The admin page's
+  "Extraire" button queues a job with `{"now": true}`, which skips the window.
+  Claude runs with: read only inside its temp folder, write only in `out/`, no shell, no web, no MCP,
+  no project settings, and an environment without the secrets. Failed working folders are kept in
+  `~/.cache/annales-worker/failed/<job id>`.
 - After changing server code: `systemctl --user restart annales-files`.
 - Tests: `cd server && npm test` (local) or
   `FILES_TEST_PUBLIC_URL=https://annales.tail49bd5a.ts.net npm test` (through the funnel).

@@ -51,3 +51,45 @@ export const KIND_LABELS: Record<DocumentRow['kind'], string> = {
   subject: 'Sujet',
   other: 'Autre',
 }
+
+export interface Chapter { id: number; subject_code: string; year: number; position: number; theme: string | null; title: string }
+
+export interface Exercise {
+  id: number
+  exam_id: number
+  number: number
+  title: string | null
+  statement_latex: string
+  page_range: string | null
+  subject_code: string
+  chapter_id: number | null
+  notions: string[]
+  difficulty: number | null
+  status: 'draft' | 'validated'
+}
+
+export interface Solution {
+  id: number
+  exercise_id: number
+  solution_latex: string
+  source: string
+  author: string | null
+  source_url: string | null
+  visibility: 'shared' | 'private'
+  status: 'draft' | 'validated'
+  document_id: number | null
+}
+
+export interface Job {
+  id: number
+  type: string
+  payload: Record<string, unknown>
+  status: 'queued' | 'running' | 'done' | 'error' | 'cancelled'
+  result: Record<string, unknown> | null
+  error: string | null
+  tries: number
+  run_after: string
+  locked_at: string | null
+  created_at: string
+  updated_at: string
+}

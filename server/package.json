@@ -5,12 +5,16 @@
   "description": "Services running on the home server: file server (and later the worker).",
   "scripts": {
     "files": "node file-server/index.mjs",
-    "test": "node --test file-server/*.test.mjs"
+    "test": "node --test worker/*.test.mjs file-server/*.test.mjs",
+    "test:unit": "node --test worker/*.test.mjs",
+    "worker": "node worker/index.mjs"
   },
   "engines": {
     "node": ">=20"
   },
   "dependencies": {
-    "jose": "^6.3.0"
+    "@supabase/supabase-js": "^2.120.0",
+    "jose": "^6.3.0",
+    "ws": "^8.23.1"
   }
 }

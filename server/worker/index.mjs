@@ -1,0 +1,135 @@
+// @ts-check
+// Annales TSI worker: takes jobs from public.jobs (Realtime + periodic poll) and runs them
+// with Claude Code headless on the user's subscription.
+//
+// Extraction jobs run in the night window (app_settings.extract_window, Europe/Paris),
+// at most `per_night` per night, unless the job says {"now": true} (admin button).
+// When the subscription limit is reached, the job goes back to the queue and the worker
+// pauses until the limit resets.
+import fs from 'node:fs'
+import { createClient } from '@supabase/supabase-js'
+import WebSocket from 'ws'
+import { loadEnv, log, required } from '../shared/env.mjs'
+import { UsageLimitError } from './claude.mjs'
+import { handleExtract } from './extract.mjs'
+import { windowState } from './schedule.mjs'
+
+loadEnv()
+const CONFIG_FILE = process.env.WORKER_CONFIG || new URL('./config.json', import.meta.url)
+const cfg = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'))
+const db = createClient(`https://${required('SUPABASE_PROJECT_REF')}.supabase.co`, required('SUPABASE_SECRET_KEY'), {
+  auth: { persistSession: false, autoRefreshToken: false },
+  // Node 20 has no built-in WebSocket.
+  realtime: { transport: /** @type {any} */ (WebSocket) },
+})
+const HANDLERS = { extract: handleExtract }
+const VERSION = '1'
+
+let busy = false
+let pausedUntil = 0
+/** @type {any} */
+let current = null
+
+async function settings() {
+  const { data } = await db.from('app_settings').select('value').eq('key', 'extract_window').maybeSingle()
+  return { start_hour: 1, end_hour: 7, per_night: 6, timezone: 'Europe/Paris', ...(data?.value ?? {}) }
+}
+
+/** Decides which extraction jobs may start now. */
+async function extractMode() {
+  const w = await settings()
+  const { inside, startedAt } = windowState(new Date(), w)
+  if (!inside) return { onlyNow: true, why: 'hors de la plage de nuit' }
+  const { count } = await db.from('jobs').select('id', { count: 'exact', head: true })
+    .eq('type', 'extract').gte('locked_at', startedAt.toISOString()).not('payload->>now', 'eq', 'true')
+  if ((count ?? 0) >= w.per_night) return { onlyNow: true, why: `quota de la nuit atteint (${count}/${w.per_night})` }
+  return { onlyNow: false, why: `nuit, ${count ?? 0}/${w.per_night}` }
+}
+
+async function finish(/** @type {any} */ job, /** @type {object} */ patch) {
+  const { error } = await db.from('jobs').update({ locked_at: null, ...patch }).eq('id', job.id)
+  if (error) log.error(`job ${job.id}: could not save result: ${error.message}`)
+}
+
+async function runJob(/** @type {any} */ job) {
+  const handler = HANDLERS[/** @type {keyof typeof HANDLERS} */ (job.type)]
+  const t0 = Date.now()
+  log.info(`job ${job.id} ${job.type} start (try ${job.tries}) ${JSON.stringify(job.payload)}`)
+  try {
+    const result = await handler(db, job, cfg, (m) => log.info(`job ${job.id}: ${m}`))
+    await finish(job, { status: 'done', result, error: null })
+    log.info(`job ${job.id} done in ${Math.round((Date.now() - t0) / 1000)} s: ${JSON.stringify({ ...result, titles: undefined, notes: undefined })}`)
+  } catch (e) {
+    const err = /** @type {Error} */ (e)
+    if (err instanceof UsageLimitError) {
+      const until = err.resetAt && err.resetAt.getTime() > Date.now() ? err.resetAt : new Date(Date.now() + 60 * 60_000)
+      pausedUntil = until.getTime()
+      await finish(job, { status: 'queued', tries: Math.max(0, job.tries - 1), run_after: until.toISOString(), error: `limite d’abonnement atteinte, reprise vers ${until.toISOString()}` })
+      log.warn(`job ${job.id}: usage limit reached, paused until ${until.toISOString()}`)
+    } else if (job.tries < 3) {
+      const retry = new Date(Date.now() + 15 * 60_000 * job.tries)
+      await finish(job, { status: 'queued', run_after: retry.toISOString(), error: err.message.slice(0, 2000) })
+      log.warn(`job ${job.id} failed (try ${job.tries}), retry at ${retry.toISOString()}: ${err.message}`)
+    } else {
+      await finish(job, { status: 'error', error: err.message.slice(0, 2000) })
+      log.error(`job ${job.id} failed for good: ${err.message}`)
+    }
+  }
+}
+
+async function tick() {
+  if (busy) return
+  busy = true
+  try {
+    for (;;) {
+      if (Date.now() < pausedUntil) return
+      const mode = await extractMode()
+      const { data, error } = await db.rpc('claim_job', { p_types: Object.keys(HANDLERS), p_only_now: mode.onlyNow })
+      if (error) { log.error('claim_job:', error.message); return }
+      const job = data?.[0]
+      if (!job) return
+      current = job
+      await runJob(job)
+      current = null
+    }
+  } catch (e) {
+    log.error('tick', e)
+  } finally {
+    busy = false
+  }
+}
+
+async function heartbeat() {
+  const value = { at: new Date().toISOString(), version: VERSION, model: cfg.model, busy: Boolean(current), job: current?.id ?? null, paused_until: pausedUntil > Date.now() ? new Date(pausedUntil).toISOString() : null }
+  const { error } = await db.from('app_settings').upsert({ key: 'worker_heartbeat', value })
+  if (error) log.warn('heartbeat:', error.message)
+}
+
+async function main() {
+  log.info(`annales-worker v${VERSION} starting, model ${cfg.model}`)
+  const { data: n } = await db.rpc('requeue_stale_jobs')
+  if (n) log.warn(`${n} stale job(s) put back in the queue`)
+  db.channel('jobs-inserts')
+    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'jobs' }, () => { tick() })
+    .subscribe((status) => log.info(`realtime: ${status}`))
+  setInterval(() => { tick(); heartbeat() }, cfg.pollSeconds * 1000)
+  setInterval(() => { db.rpc('requeue_stale_jobs').then(() => {}) }, 10 * 60_000)
+  heartbeat()
+  tick()
+}
+
+async function stop() {
+  log.info('stopping')
+  if (current) {
+    // The job will run again; this try does not count.
+    await finish(current, { status: 'queued', tries: Math.max(0, current.tries - 1), error: 'interrompu par un redémarrage du worker' })
+  }
+  process.exit(0)
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  process.on('SIGTERM', stop)
+  process.on('SIGINT', stop)
+  process.on('unhandledRejection', (e) => log.error('unhandledRejection', e))
+  main()
+}

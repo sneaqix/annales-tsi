@@ -1,0 +1,11 @@
+{
+  "_comment": "Worker settings. Restart after a change: systemctl --user restart annales-worker. The night window and the number of papers per night are in Supabase (app_settings.extract_window).",
+  "model": "sonnet",
+  "timeoutMinutes": 30,
+  "pollSeconds": 60,
+  "pdf": {
+    "lowTextChars": 80,
+    "garbledCharsPerPage": 3,
+    "imageDpi": 110
+  }
+}

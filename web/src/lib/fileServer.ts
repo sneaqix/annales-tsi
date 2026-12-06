@@ -42,6 +42,28 @@ export function useFileServerState(): FileServerState {
   return state
 }
 
+/** Downloads a PDF with the user's token and returns a blob: URL (revoke it when done). */
+export async function fetchPdfUrl(filePath: string): Promise<string> {
+  const base = await fileServerUrl()
+  if (!base) throw new Error(OFFLINE_MESSAGE)
+  const { data } = await supabase.auth.getSession()
+  if (!data.session) throw new Error('Session expirée : reconnecte-toi.')
+  let r: Response
+  try {
+    r = await fetch(base + filePath, {
+      headers: { Authorization: `Bearer ${data.session.access_token}` },
+      signal: AbortSignal.timeout(30_000),
+    })
+  } catch {
+    throw new Error(OFFLINE_MESSAGE)
+  }
+  if (!r.ok) {
+    const body = await r.json().catch(() => ({}))
+    throw new Error(body.error ? `Fichier indisponible : ${body.error}.` : `Fichier indisponible (erreur ${r.status}).`)
+  }
+  return URL.createObjectURL(await r.blob())
+}
+
 /**
  * Downloads a PDF with the user's token and opens it in a new tab.
  * `filePath` is a file-server route such as `/files/exam/12/subject`.
@@ -50,24 +72,7 @@ export function useFileServerState(): FileServerState {
 export async function openPdf(filePath: string): Promise<void> {
   const tab = window.open('', '_blank')
   try {
-    const base = await fileServerUrl()
-    if (!base) throw new Error(OFFLINE_MESSAGE)
-    const { data } = await supabase.auth.getSession()
-    if (!data.session) throw new Error('Session expirée : reconnecte-toi.')
-    let r: Response
-    try {
-      r = await fetch(base + filePath, {
-        headers: { Authorization: `Bearer ${data.session.access_token}` },
-        signal: AbortSignal.timeout(30_000),
-      })
-    } catch {
-      throw new Error(OFFLINE_MESSAGE)
-    }
-    if (!r.ok) {
-      const body = await r.json().catch(() => ({}))
-      throw new Error(body.error ? `Fichier indisponible : ${body.error}.` : `Fichier indisponible (erreur ${r.status}).`)
-    }
-    const url = URL.createObjectURL(await r.blob())
+    const url = await fetchPdfUrl(filePath)
     if (tab) tab.location.href = url
     else window.location.href = url
     setTimeout(() => URL.revokeObjectURL(url), 60_000)
