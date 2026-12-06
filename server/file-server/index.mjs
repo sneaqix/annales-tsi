@@ -91,7 +91,9 @@ function sendPdf(/** @type {http.IncomingMessage} */ req, /** @type {http.Server
     'Content-Type': 'application/pdf',
     'Content-Disposition': `inline; filename="${path.basename(file).replace(/[^\w.-]/g, '_')}"`,
     'Accept-Ranges': 'bytes',
-    'Cache-Control': 'private, max-age=300',
+    // Never cache: a cached copy could be reopened later from the same browser without a token.
+    'Cache-Control': 'no-store',
+    Vary: 'Authorization, Origin',
     'Last-Modified': stat.mtime.toUTCString(),
   }
   const range = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range || ''))

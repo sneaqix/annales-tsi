@@ -122,6 +122,7 @@ test('signed-in user gets an official paper, with range support', async () => {
   const r = await get(`/files/exam/${ids.exam}/subject`, tokens.b)
   assert.equal(r.status, 200)
   assert.equal(r.headers.get('content-type'), 'application/pdf')
+  assert.equal(r.headers.get('cache-control'), 'no-store')
   assert.deepEqual(Buffer.from(await r.arrayBuffer()), PDF)
   const part = await get(`/files/exam/${ids.exam}/subject`, tokens.b, { Range: 'bytes=0-7' })
   assert.equal(part.status, 206)
