@@ -1,0 +1,21 @@
+# Ollama (embeddings with bge-m3 for semantic search), as a systemd *user* service, CPU only.
+# Installed without root in ~/.local/opt/ollama (official tarball, GPU libraries removed).
+# Install: cp server/systemd/annales-ollama.service ~/.config/systemd/user/
+#          systemctl --user daemon-reload && systemctl --user enable --now annales-ollama
+# Logs:    journalctl --user -u annales-ollama -f
+[Unit]
+Description=Annales TSI : Ollama (embeddings bge-m3, CPU)
+StartLimitIntervalSec=600
+StartLimitBurst=10
+
+[Service]
+Type=simple
+ExecStart=%h/.local/opt/ollama/bin/ollama serve
+Environment=OLLAMA_HOST=127.0.0.1:11434 OLLAMA_MODELS=%h/.ollama/models OLLAMA_NUM_PARALLEL=2 OLLAMA_MAX_LOADED_MODELS=1 OLLAMA_KEEP_ALIVE=30m OLLAMA_NOPRUNE=1
+Restart=always
+RestartSec=10
+Nice=10
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

@@ -69,12 +69,13 @@ export async function fetchPdfUrl(filePath: string): Promise<string> {
  * `filePath` is a file-server route such as `/files/exam/12/subject`.
  * The tab is opened synchronously (before awaiting) so popup blockers allow it.
  */
-export async function openPdf(filePath: string): Promise<void> {
+export async function openPdf(filePath: string, page?: number): Promise<void> {
   const tab = window.open('', '_blank')
   try {
     const url = await fetchPdfUrl(filePath)
-    if (tab) tab.location.href = url
-    else window.location.href = url
+    const target = page ? `${url}#page=${page}` : url
+    if (tab) tab.location.href = target
+    else window.location.href = target
     setTimeout(() => URL.revokeObjectURL(url), 60_000)
   } catch (e) {
     tab?.close()

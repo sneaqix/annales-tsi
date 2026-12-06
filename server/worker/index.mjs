@@ -11,6 +11,7 @@ import { createClient } from '@supabase/supabase-js'
 import WebSocket from 'ws'
 import { loadEnv, log, required } from '../shared/env.mjs'
 import { UsageLimitError } from './claude.mjs'
+import { startEmbedder } from './embedder.mjs'
 import { handleExtract } from './extract.mjs'
 import { windowState } from './schedule.mjs'
 
@@ -23,7 +24,7 @@ const db = createClient(`https://${required('SUPABASE_PROJECT_REF')}.supabase.co
   realtime: { transport: /** @type {any} */ (WebSocket) },
 })
 const HANDLERS = { extract: handleExtract }
-const VERSION = '1'
+const VERSION = '2'
 
 let busy = false
 let pausedUntil = 0
@@ -116,6 +117,7 @@ async function main() {
   setInterval(() => { db.rpc('requeue_stale_jobs').then(() => {}) }, 10 * 60_000)
   heartbeat()
   tick()
+  startEmbedder(db)
 }
 
 async function stop() {

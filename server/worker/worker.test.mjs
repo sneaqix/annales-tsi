@@ -6,6 +6,7 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { fill, readExamOutput, readSolutionOutput } from './extract.mjs'
 import { garbledCount } from './pdf.mjs'
+import { exerciseText } from '../shared/embed.mjs'
 import { windowState } from './schedule.mjs'
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'worker-test-'))
@@ -65,4 +66,9 @@ test('night window, winter and summer time', () => {
   assert.equal(windowState(new Date('2026-12-07T00:30:00Z'), w).inside, true)
   assert.equal(windowState(new Date('2026-12-07T06:00:00Z'), w).inside, false)
   assert.equal(windowState(new Date('2026-07-06T23:30:00Z'), w).inside, true)
+})
+
+test('indexed text: title, chapter, notions, then the start of the statement', () => {
+  const t = exerciseText({ title: 'Titre', notions: ['a', 'b'], statement_latex: 'x'.repeat(2000) }, 'Chapitre', 500)
+  assert.equal(t, 'Titre\nChapitre\na, b\n\n' + 'x'.repeat(500))
 })

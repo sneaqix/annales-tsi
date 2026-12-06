@@ -4,6 +4,8 @@ import { Layout } from './components/Layout'
 import { AuthProvider, useAuth } from './lib/auth'
 import { Admin } from './pages/Admin'
 import { Validate } from './pages/Validate'
+import { Search } from './pages/Search'
+import { ExercisePage } from './pages/ExercisePage'
 import { AuthGate } from './pages/AuthGate'
 import { Home } from './pages/Home'
 import { Profile } from './pages/Profile'
@@ -24,6 +26,8 @@ function Routed() {
     <Routes>
       <Route element={<Layout />}>
         <Route index element={<Home />} />
+        <Route path="recherche" element={<Search />} />
+        <Route path="exercice/:id" element={<ExercisePage />} />
         <Route path="profil" element={<Profile />} />
         <Route path="admin" element={<AdminOnly><Admin /></AdminOnly>} />
         <Route path="admin/valider/:examId" element={<AdminOnly><Validate /></AdminOnly>} />

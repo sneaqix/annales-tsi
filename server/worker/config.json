@@ -1,5 +1,5 @@
 {
-  "_comment": "Worker settings. Restart after a change: systemctl --user restart annales-worker. The night window and the number of papers per night are in Supabase (app_settings.extract_window).",
+  "_comment": "Worker settings (also read by the file server for embeddings). Restart after a change: systemctl --user restart annales-worker annales-files. The night window and the number of papers per night are in Supabase (app_settings.extract_window).",
   "model": "sonnet",
   "timeoutMinutes": 30,
   "pollSeconds": 60,
@@ -7,5 +7,12 @@
     "lowTextChars": 80,
     "garbledCharsPerPage": 3,
     "imageDpi": 110
+  },
+  "embedding": {
+    "model": "hf.co/gpustack/bge-m3-GGUF:Q8_0",
+    "url": "http://127.0.0.1:11434",
+    "maxStatementChars": 500,
+    "maxQueryChars": 500,
+    "strategy": "head-500"
   }
 }

@@ -13,6 +13,7 @@
 //   GET /files/exam/:id/report        jury report of an exam
 //   GET /files/document/:id           shared or private document (e.g. imported solutions)
 //   GET /files/user-file/:id          private file of the signed-in user
+//   POST /embed  {"text": "..."}       bge-m3 vector of a search query (signed-in users only)
 //   POST /upload/document?exam_id=&kind=&title=&source=&author=&source_url=&visibility=
 //                                     body = the PDF; stores it and creates the documents row
 //                                     with the user's token (RLS: only the admin adds shared ones)
@@ -21,6 +22,7 @@ import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
 import { createRemoteJWKSet, jwtVerify } from 'jose'
+import { embed, embeddingConfig, markQuery } from '../shared/embed.mjs'
 import { loadEnv, log, required } from '../shared/env.mjs'
 
 loadEnv()
@@ -256,6 +258,25 @@ export async function handle(/** @type {http.IncomingMessage} */ req, /** @type 
     res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify(body))
 
   try {
+    if (url.pathname === '/embed') {
+      if (req.method !== 'POST') throw new HttpError(405, 'méthode non autorisée')
+      await verifyToken(req)
+      let body = ''
+      for await (const chunk of req) {
+        body += chunk
+        if (body.length > 8192) throw new HttpError(413, 'requête trop longue')
+      }
+      const text = String(JSON.parse(body || '{}').text || '').trim().slice(0, embeddingConfig().maxQueryChars)
+      if (!text) throw new HttpError(400, 'texte vide')
+      markQuery()   // the background indexer gives way
+      try {
+        const { vectors, model } = await embed([text], 20_000)
+        return json(200, { embedding: vectors[0], model })
+      } catch (e) {
+        log.warn('embed failed:', /** @type {Error} */ (e).message)
+        throw new HttpError(503, 'recherche par sens indisponible')
+      }
+    }
     if (url.pathname === '/upload/document') {
       if (req.method !== 'POST') throw new HttpError(405, 'méthode non autorisée')
       const { userId, token } = await verifyToken(req)

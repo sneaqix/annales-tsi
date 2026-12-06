@@ -213,3 +213,15 @@ test('upload checks: source required, PDF only, token required', async () => {
   const anon = await fetch(`${BASE}/upload/document?exam_id=${ids.exam}`, { method: 'POST', body: PDF })
   assert.equal(anon.status, 401)
 })
+
+test('query embedding: token required, 1024 dimensions', async () => {
+  const anon = await fetch(`${BASE}/embed`, { method: 'POST', body: JSON.stringify({ text: 'x' }) })
+  assert.equal(anon.status, 401)
+  const t0 = Date.now()
+  const r = await fetch(`${BASE}/embed`, { method: 'POST', headers: { Authorization: `Bearer ${tokens.b}`, Origin: ORIGIN }, body: JSON.stringify({ text: 'matrice diagonalisable' }) })
+  if (r.status === 503) return   // Ollama not running in this environment
+  assert.equal(r.status, 200)
+  const body = await r.json()
+  assert.equal(body.embedding.length, 1024)
+  console.log(`# embed latency ${Date.now() - t0} ms (${body.model})`)
+})

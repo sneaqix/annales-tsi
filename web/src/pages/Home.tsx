@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { MathText } from '../components/MathText'
 import { useFileServerState } from '../lib/fileServer'
 import { supabase } from '../lib/supabase'
@@ -16,6 +17,9 @@ export function Home() {
   const [counts, setCounts] = useState<{ exams: number; exercises: number } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const pc = useFileServerState()
+  const navigate = useNavigate()
+  const [q, setQ] = useState('')
+  const go = (e: FormEvent) => { e.preventDefault(); navigate(q.trim() ? `/recherche?q=${encodeURIComponent(q.trim())}` : '/recherche') }
 
   useEffect(() => {
     Promise.all([
@@ -50,6 +54,10 @@ export function Home() {
           {pc === 'online' ? 'PC en ligne' : pc === 'offline' ? 'PC hors ligne' : 'PC : vérification…'}
         </span>
       </section>
+      <form className="search-bar" onSubmit={go} role="search">
+        <input type="search" aria-label="Rechercher un exercice" placeholder="Rechercher un exercice…" value={q} onChange={(e) => setQ(e.target.value)} />
+        <button className="primary" type="submit">Rechercher</button>
+      </form>
       {error && <p className="status error">{error}</p>}
       {counts?.exams === 0 && (
         <p className="sub">La base est encore vide : les sujets officiels arriveront avec la collecte (étape 3).</p>

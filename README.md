@@ -58,6 +58,12 @@ cd web && npm install && npm run dev   # http://localhost:5173/annales-tsi/
   Claude runs with: read only inside its temp folder, write only in `out/`, no shell, no web, no MCP,
   no project settings, and an environment without the secrets. Failed working folders are kept in
   `~/.cache/annales-worker/failed/<job id>`.
+- Embeddings: Ollama as a user service (`annales-ollama`, CPU, installed in `~/.local/opt/ollama`),
+  model `hf.co/gpustack/bge-m3-GGUF:Q8_0` (bge-m3 quantised to 8 bits: this CPU has AVX but no F16C,
+  float16 weights ran ~6x slower). The worker indexes title + chapter + notions + first 500 characters of
+  each exercise (~4 s each) and gives way to search queries (10 min quiet period). The file server's
+  `POST /embed` encodes queries (~0.3 s). Search: SQL function `search_exercises` (French full text without
+  accents + pgvector, reciprocal rank fusion); without the PC the site falls back to full text.
 - After changing server code: `systemctl --user restart annales-files`.
 - Tests: `cd server && npm test` (local) or
   `FILES_TEST_PUBLIC_URL=https://annales.tail49bd5a.ts.net npm test` (through the funnel).
