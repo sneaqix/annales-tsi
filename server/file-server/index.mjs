@@ -13,6 +13,10 @@
 //   GET /files/exam/:id/report        jury report of an exam
 //   GET /files/document/:id           shared or private document (e.g. imported solutions)
 //   GET /files/user-file/:id          private file of the signed-in user
+//   POST /upload/document?exam_id=&kind=&title=&source=&author=&source_url=&visibility=
+//                                     body = the PDF; stores it and creates the documents row
+//                                     with the user's token (RLS: only the admin adds shared ones)
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
@@ -30,7 +34,10 @@ const PUBLIC_URL = process.env.FILES_PUBLIC_URL || ''
 const ALLOWED_ORIGINS = new Set(
   (process.env.FILES_ALLOWED_ORIGINS || 'https://sneaqix.github.io,http://localhost:5173,http://localhost:4173')
     .split(',').map((s) => s.trim()).filter(Boolean))
-const VERSION = '1'
+const VERSION = '2'
+const MAX_UPLOAD_BYTES = 80 * 1024 * 1024
+const DOCUMENT_KINDS = ['solution', 'report', 'subject', 'other']
+const SOURCES = ['official', 'ups', 'upsti', 'prof', 'doc_solus', 'cahier_de_prepa', 'me', 'other']
 
 const jwks = createRemoteJWKSet(new URL(`${PROJECT_URL}/auth/v1/.well-known/jwks.json`))
 
@@ -120,11 +127,108 @@ function corsHeaders(/** @type {http.IncomingMessage} */ req) {
   if (!origin || !ALLOWED_ORIGINS.has(origin)) return {}
   return {
     'Access-Control-Allow-Origin': origin,
-    'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
-    'Access-Control-Allow-Headers': 'Authorization, Range',
+    'Access-Control-Allow-Methods': 'GET, HEAD, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Authorization, Range, Content-Type',
     'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Content-Disposition',
     'Access-Control-Max-Age': '600',
     Vary: 'Origin',
+  }
+}
+
+
+/** File name made of the title and a piece of the hash, e.g. "corrige-ups-3fa2b1c0.pdf". */
+export function safeName(/** @type {string} */ title, /** @type {string} */ sha) {
+  const slug = title.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'document'
+  return `${slug}-${sha.slice(0, 8)}.pdf`
+}
+
+/** Streams the request body to a temporary file inside ROOT; checks size and PDF signature. */
+async function receivePdf(/** @type {http.IncomingMessage} */ req) {
+  const declared = Number(req.headers['content-length'] || 0)
+  if (declared > MAX_UPLOAD_BYTES) throw new HttpError(413, 'fichier trop gros (80 Mo maximum)')
+  const dir = path.join(ROOT, '.uploads')
+  fs.mkdirSync(dir, { recursive: true, mode: 0o750 })
+  const tmp = path.join(dir, crypto.randomUUID() + '.part')
+  const hash = crypto.createHash('sha256')
+  const out = fs.createWriteStream(tmp, { mode: 0o640 })
+  let size = 0
+  let head = Buffer.alloc(0)
+  try {
+    for await (const chunk of req) {
+      size += chunk.length
+      if (size > MAX_UPLOAD_BYTES) throw new HttpError(413, 'fichier trop gros (80 Mo maximum)')
+      if (head.length < 5) head = Buffer.concat([head, chunk]).subarray(0, 5)
+      hash.update(chunk)
+      if (!out.write(chunk)) await new Promise((r) => out.once('drain', r))
+    }
+    await new Promise((resolve, reject) => out.end((/** @type {any} */ e) => (e ? reject(e) : resolve(null))))
+    if (head.toString('latin1') !== '%PDF-') throw new HttpError(400, 'ce fichier n’est pas un PDF')
+    return { tmp, size, sha: hash.digest('hex') }
+  } catch (e) {
+    out.destroy()
+    fs.rmSync(tmp, { force: true })
+    throw e
+  }
+}
+
+async function restAsUser(/** @type {string} */ token, /** @type {string} */ method, /** @type {string} */ p, /** @type {object} */ body) {
+  return fetch(`${PROJECT_URL}/rest/v1/${p}`, {
+    method,
+    headers: { apikey: PUBLISHABLE_KEY, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Prefer: 'return=representation' },
+    body: body ? JSON.stringify(body) : undefined,
+  })
+}
+
+async function uploadDocument(/** @type {http.IncomingMessage} */ req, /** @type {URLSearchParams} */ q, /** @type {string} */ userId, /** @type {string} */ token) {
+  const meta = {
+    exam_id: Number(q.get('exam_id')),
+    kind: q.get('kind') || 'solution',
+    title: (q.get('title') || '').trim(),
+    source: q.get('source') || '',
+    author: (q.get('author') || '').trim() || null,
+    source_url: (q.get('source_url') || '').trim() || null,
+    visibility: q.get('visibility') === 'private' ? 'private' : 'shared',
+  }
+  if (!Number.isInteger(meta.exam_id) || meta.exam_id <= 0) throw new HttpError(400, 'épreuve manquante')
+  if (!DOCUMENT_KINDS.includes(meta.kind)) throw new HttpError(400, 'type de document inconnu')
+  if (!meta.title) throw new HttpError(400, 'titre manquant')
+  if (!SOURCES.includes(meta.source)) throw new HttpError(400, 'source manquante ou inconnue')
+  if (meta.source !== 'official' && !meta.author && !meta.source_url) throw new HttpError(400, 'indique l’auteur ou l’adresse de la source')
+  if (meta.source_url && !/^https?:\/\//.test(meta.source_url)) throw new HttpError(400, 'adresse de la source invalide')
+  if (meta.source === 'doc_solus') meta.visibility = 'private'   // paid material is never shared
+
+  const exam = await fetchRowAsUser(token, 'exams', meta.exam_id, 'id,bank_code,year,epreuve_key')
+  const { tmp, size, sha } = await receivePdf(req)
+  try {
+    const dup = await restAsUser(token, 'GET', `documents?exam_id=eq.${exam.id}&sha256=eq.${sha}&select=id,title`)
+    const dupRows = dup.ok ? await dup.json() : []
+    if (dupRows.length) throw new HttpError(409, `déjà importé (« ${dupRows[0].title} »)`)
+
+    const dir = meta.visibility === 'private'
+      ? `private/${userId}/${exam.bank_code}-${exam.year}-${exam.epreuve_key}`
+      : `${exam.bank_code}/${exam.year}/${exam.epreuve_key}/documents`
+    const rel = `${dir}/${safeName(meta.title, sha)}`
+    const full = resolveInRoot(rel)
+    fs.mkdirSync(path.dirname(full), { recursive: true, mode: 0o750 })
+    fs.renameSync(tmp, full)
+
+    const r = await restAsUser(token, 'POST', 'documents', {
+      ...meta, local_path: rel, sha256: sha, size_bytes: size, owner_id: meta.visibility === 'private' ? userId : null,
+    })
+    if (!r.ok) {
+      fs.rmSync(full, { force: true })
+      const detail = await r.text()
+      if (r.status === 401 || r.status === 403 || /row-level security/.test(detail)) {
+        throw new HttpError(403, 'seul l’administrateur peut ajouter un document partagé')
+      }
+      log.error('document insert failed', r.status, detail)
+      throw new HttpError(400, 'enregistrement refusé par la base')
+    }
+    log.info(`upload user=${userId.slice(0, 8)} exam=${exam.id} ${meta.visibility} ${size} bytes -> ${rel}`)
+    return (await r.json())[0]
+  } finally {
+    fs.rmSync(tmp, { force: true })
   }
 }
 
@@ -150,6 +254,11 @@ export async function handle(/** @type {http.IncomingMessage} */ req, /** @type 
     res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify(body))
 
   try {
+    if (url.pathname === '/upload/document') {
+      if (req.method !== 'POST') throw new HttpError(405, 'méthode non autorisée')
+      const { userId, token } = await verifyToken(req)
+      return json(201, await uploadDocument(req, url.searchParams, userId, token))
+    }
     if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'méthode non autorisée')
     if (url.pathname === '/health') return json(200, { ok: true, service: 'annales-files', version: VERSION })
     for (const [re, lookup] of FILE_ROUTES) {
@@ -188,7 +297,7 @@ async function publishUrl() {
 if (import.meta.url === `file://${process.argv[1]}`) {
   if (!fs.existsSync(ROOT)) log.warn(`files root ${ROOT} does not exist yet`)
   const server = http.createServer((req, res) => { handle(req, res) })
-  server.requestTimeout = 30_000
+  server.requestTimeout = 600_000   // large uploads on a slow connection
   server.listen(PORT, HOST, () => log.info(`annales-files listening on http://${HOST}:${PORT}, root ${ROOT}`))
   publishUrl().catch((e) => log.error('publishUrl', e))
   const stop = () => { log.info('stopping'); server.close(() => process.exit(0)); setTimeout(() => process.exit(0), 5000).unref() }

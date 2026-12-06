@@ -76,3 +76,35 @@ export async function openPdf(filePath: string): Promise<void> {
     throw e
   }
 }
+
+export interface UploadParams {
+  exam_id: number
+  kind: 'solution' | 'report' | 'subject' | 'other'
+  title: string
+  source: string
+  author?: string
+  source_url?: string
+  visibility: 'shared' | 'private'
+}
+
+/** Sends a PDF to the home server, which stores it and creates the documents row. */
+export async function uploadDocument(params: UploadParams, file: File): Promise<{ id: number; local_path: string; visibility: string }> {
+  const base = await fileServerUrl()
+  if (!base) throw new Error(OFFLINE_MESSAGE)
+  const { data } = await supabase.auth.getSession()
+  if (!data.session) throw new Error('Session expirée : reconnecte-toi.')
+  const q = new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => [k, String(v)]))
+  let r: Response
+  try {
+    r = await fetch(`${base}/upload/document?${q}`, {
+      method: 'POST',
+      body: file,
+      headers: { Authorization: `Bearer ${data.session.access_token}`, 'Content-Type': 'application/pdf' },
+    })
+  } catch {
+    throw new Error(OFFLINE_MESSAGE)
+  }
+  const body = await r.json().catch(() => ({}))
+  if (!r.ok) throw new Error(body.error ? body.error.charAt(0).toUpperCase() + body.error.slice(1) + '.' : `Erreur ${r.status}.`)
+  return body
+}

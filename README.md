@@ -12,6 +12,7 @@ Signup requires a secret code.
 | `supabase/migrations/` | Database schema, row level security, signup hook, reference data (chapters from the 2021 TSI programmes) |
 | `scripts/supabase-setup.py` | Stores the hashed signup code and configures Supabase Auth (Management API) |
 | `scripts/test-auth-rls.py` | End-to-end checks of signup and RLS against the real project (creates and deletes `test-*` accounts) |
+| `scripts/collect/collect_official.py` | Downloads official TSI papers and jury reports (CCINP, Centrale-Supélec) into `/srv/annales` and fills `exams`; polite, idempotent |
 | `server/file-server/` | PDF file server on the home server (JWT + RLS checks), exposed with Tailscale Funnel |
 | `server/systemd/` | systemd *user* units; `server/install-root.sh` is the one-time root setup |
 
@@ -45,6 +46,10 @@ cd web && npm install && npm run dev   # http://localhost:5173/annales-tsi/
   (only problems: add `-p warning`). Starts at boot without a session (lingering).
 - Public URL: https://annales.tail49bd5a.ts.net (Tailscale Funnel → 127.0.0.1:8787),
   see `tailscale funnel status`. The service publishes it in `app_settings.file_server_url`.
+- Collect papers: `python3 scripts/collect/collect_official.py --dry-run`, then without `--dry-run`
+  (`--years 2018-2026 --subjects maths,physique-chimie` by default). Safe to run again.
+- Upload: `POST /upload/document` (admin page); shared documents need the admin, private ones go
+  to `private/<user id>/` and are visible to their owner only.
 - After changing server code: `systemctl --user restart annales-files`.
 - Tests: `cd server && npm test` (local) or
   `FILES_TEST_PUBLIC_URL=https://annales.tail49bd5a.ts.net npm test` (through the funnel).

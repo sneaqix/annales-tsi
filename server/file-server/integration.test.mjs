@@ -63,6 +63,8 @@ before(async () => {
   const a = await signup(`test-fa-${tag}`)
   const b = await signup(`test-fb-${tag}`)
   ids.userA = a.id; ids.userB = b.id; tokens.a = a.token; tokens.b = b.token
+  // A plays the admin (the row disappears with the account at the end).
+  await rest('PATCH', `/rest/v1/profiles?id=eq.${a.id}`, { is_admin: true })
 
   ids.exam = (await rest('POST', '/rest/v1/exams', {
     bank_code: 'ccinp', year: 1990, subject_code: 'maths', epreuve_key: `test-${tag}`,
@@ -70,13 +72,13 @@ before(async () => {
   }))[0].id
   ids.privateDoc = (await rest('POST', '/rest/v1/documents', {
     exam_id: ids.exam, kind: 'solution', title: 'test privé', local_path: rel('test/prive.pdf'),
-    source: 'test', visibility: 'private', owner_id: ids.userA,
+    source: 'other', author: 'test', visibility: 'private', owner_id: ids.userA,
   }))[0].id
   ids.badDoc = (await rest('POST', '/rest/v1/documents', {
-    exam_id: ids.exam, kind: 'other', title: 'test traversée', local_path: '../outside.pdf', source: 'test',
+    exam_id: ids.exam, kind: 'other', title: 'test traversée', local_path: '../outside.pdf', source: 'other', author: 'test',
   }))[0].id
   ids.linkDoc = (await rest('POST', '/rest/v1/documents', {
-    exam_id: ids.exam, kind: 'other', title: 'test lien', local_path: rel('test/lien.pdf'), source: 'test',
+    exam_id: ids.exam, kind: 'other', title: 'test lien', local_path: rel('test/lien.pdf'), source: 'other', author: 'test',
   }))[0].id
   ids.userFile = (await rest('POST', '/rest/v1/user_files', {
     owner_id: ids.userA, local_path: rel('test/perso.pdf'), title: 'test perso',
@@ -100,6 +102,10 @@ after(async () => {
   if (ids.userFile) await rest('DELETE', `/rest/v1/user_files?id=eq.${ids.userFile}`)
   for (const u of [ids.userA, ids.userB].filter(Boolean)) await rest('DELETE', `/auth/v1/admin/users/${u}`)
   fs.rmSync(root, { recursive: true, force: true })
+  // Uploads land in the real tree when testing through the public URL (test year 1990 only).
+  const served = PUBLIC ? realRoot : root
+  fs.rmSync(path.join(served, 'ccinp', '1990', `test-${tag}`), { recursive: true, force: true })
+  for (const u of [ids.userA, ids.userB].filter(Boolean)) fs.rmSync(path.join(served, 'private', u), { recursive: true, force: true })
   fs.rmSync(outside, { force: true })
 })
 
@@ -153,4 +159,57 @@ test('paths outside the root are refused, even through a symlink', async () => {
 test('only GET and HEAD are accepted', async () => {
   const r = await fetch(`${BASE}/files/exam/${ids.exam}/subject`, { method: 'POST', headers: { Authorization: `Bearer ${tokens.a}` } })
   assert.equal(r.status, 405)
+})
+
+const upload = (token, params, body = PDF) => fetch(`${BASE}/upload/document?${new URLSearchParams(params)}`, {
+  method: 'POST', body, headers: { Origin: ORIGIN, Authorization: `Bearer ${token}`, 'Content-Type': 'application/pdf' },
+})
+const UPS = { kind: 'solution', title: 'Corrigé UPS', source: 'ups', author: 'UPS' }
+
+test('admin uploads a shared solution; everybody can read it', async () => {
+  const r = await upload(tokens.a, { exam_id: ids.exam, ...UPS })
+  assert.equal(r.status, 201, await r.clone().text())
+  const doc = await r.json()
+  assert.equal(doc.visibility, 'shared')
+  assert.match(doc.local_path, new RegExp(`^ccinp/1990/test-${tag}/documents/corrige-ups-[0-9a-f]{8}\\.pdf$`))
+  const got = await get(`/files/document/${doc.id}`, tokens.b)
+  assert.equal(got.status, 200)
+  assert.deepEqual(Buffer.from(await got.arrayBuffer()), PDF)
+  const again = await upload(tokens.a, { exam_id: ids.exam, ...UPS })
+  assert.equal(again.status, 409, 'same file twice is refused')
+})
+
+test('non-admin cannot upload a shared document', async () => {
+  const other = Buffer.concat([PDF, Buffer.from('b')])
+  const dir = path.join(PUBLIC ? realRoot : root, 'ccinp', '1990', `test-${tag}`, 'documents')
+  const before = fs.readdirSync(dir).length
+  const r = await upload(tokens.b, { exam_id: ids.exam, ...UPS }, other)
+  assert.equal(r.status, 403)
+  assert.equal(fs.readdirSync(dir).length, before, 'refused upload leaves no file behind')
+  assert.deepEqual(fs.readdirSync(path.join(PUBLIC ? realRoot : root, '.uploads')), [], 'no temporary file left')
+})
+
+test('private upload: owner only, not even the admin', async () => {
+  const mine = Buffer.concat([PDF, Buffer.from('private')])
+  const r = await upload(tokens.b, { exam_id: ids.exam, kind: 'solution', title: 'Mon corrigé', source: 'me', author: 'moi', visibility: 'private' }, mine)
+  assert.equal(r.status, 201, await r.clone().text())
+  const doc = await r.json()
+  assert.ok(doc.local_path.startsWith(`private/${ids.userB}/`))
+  assert.equal((await get(`/files/document/${doc.id}`, tokens.b)).status, 200)
+  assert.equal((await get(`/files/document/${doc.id}`, tokens.a)).status, 404)
+})
+
+test('paid source is forced private', async () => {
+  const paid = Buffer.concat([PDF, Buffer.from('paid')])
+  const r = await upload(tokens.a, { exam_id: ids.exam, kind: 'solution', title: 'Doc Solus', source: 'doc_solus', author: 'Doc Solus' }, paid)
+  assert.equal(r.status, 201)
+  assert.equal((await r.json()).visibility, 'private')
+})
+
+test('upload checks: source required, PDF only, token required', async () => {
+  assert.equal((await upload(tokens.a, { exam_id: ids.exam, kind: 'solution', title: 'x' })).status, 400)
+  assert.equal((await upload(tokens.a, { exam_id: ids.exam, kind: 'solution', title: 'x', source: 'ups' })).status, 400)
+  assert.equal((await upload(tokens.a, { exam_id: ids.exam, ...UPS }, Buffer.from('<html>not a pdf</html>'))).status, 400)
+  const anon = await fetch(`${BASE}/upload/document?exam_id=${ids.exam}`, { method: 'POST', body: PDF })
+  assert.equal(anon.status, 401)
 })
