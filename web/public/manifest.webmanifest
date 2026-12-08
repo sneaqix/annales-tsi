@@ -1,0 +1,17 @@
+{
+  "name": "Annales TSI",
+  "short_name": "Annales TSI",
+  "description": "Sujets et corrigés des concours CCINP et Centrale-Supélec, filière TSI.",
+  "lang": "fr",
+  "id": "/annales-tsi/",
+  "start_url": "/annales-tsi/",
+  "scope": "/annales-tsi/",
+  "display": "standalone",
+  "background_color": "#f3f5fa",
+  "theme_color": "#141218",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
