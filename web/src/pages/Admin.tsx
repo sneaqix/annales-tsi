@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import { Link } from 'react-router-dom'
 import { openPdf, uploadDocument, useFileServerState, type UploadParams } from '../lib/fileServer'
 import { supabase } from '../lib/supabase'
+import { OldPapersImport } from './OldPapersImport'
 import { KIND_LABELS, SOURCE_LABELS, type Bank, type DocumentRow, type Exam, type Job } from '../lib/types'
 
 // Admin page: collected papers (bank x year x paper) and manual import of documents.
@@ -362,6 +363,7 @@ export function Admin() {
       {error && <p className="status error">{error}</p>}
       <ExtractionPanel exams={exams} exStats={exStats} jobs={jobs} onChange={reload} />
       <ImportForm banks={banks} exams={exams} onDone={reload} pcOnline={pcOnline} />
+      <OldPapersImport banks={banks} exams={exams} pcOnline={pcOnline} onDone={reload} />
       <DocumentList exams={exams} docs={docs} pcOnline={pcOnline} jobs={jobs} onChange={reload} />
       <Coverage banks={banks} exams={exams} docs={docs} pcOnline={pcOnline} exStats={exStats} jobs={jobs} onChange={reload} />
     </>
