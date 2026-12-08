@@ -195,14 +195,25 @@ details.year summary:hover { background: color-mix(in srgb, var(--accent-soft) 4
 details.year summary::before { content: '▸'; color: var(--accent); transition: transform 0.2s var(--ease); }
 details.year[open] summary::before { transform: rotate(90deg); }
 details.year[open] summary { border-bottom: 1px solid var(--line); border-radius: var(--r2, 12px) var(--r2, 12px) 0 0; }
-details.year .chapter-list { padding: 0 18px 14px calc(18px + 1.6em); }
-.chapter-list { margin: 4px 0 0; padding-left: 1.6em; display: flex; flex-direction: column; gap: 4px; }
-.chapter-list li::marker { color: var(--muted); font-size: 0.85em; }
-.chapter-list .theme {
-  display: block; margin: 10px 0 2px -1.6em; font: 500 0.72rem var(--font-mono); color: var(--muted);
+.chapter-groups { display: flex; flex-direction: column; gap: 12px; padding: 12px 12px 14px; }
+.chapter-group .theme {
+  margin: 0 0 4px 8px; font: 500 0.72rem var(--font-mono); color: var(--muted);
   text-transform: uppercase; letter-spacing: 0.06em;
 }
-.chapter-list li:first-child .theme { margin-top: 0; }
+.chapter-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.chapter-list a {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 7px 8px; border-radius: var(--r1, 8px); color: var(--ink); text-decoration: none; line-height: 1.35;
+  transition: background-color 0.15s, color 0.15s;
+}
+.chapter-list a:hover { background: var(--accent-soft); color: var(--accent); }
+.chapter-list .count {
+  flex: none; min-width: 2em; padding: 1px 8px; border-radius: 999px; text-align: center;
+  font: 500 0.75rem/1.5 var(--font-mono); font-variant-numeric: tabular-nums;
+  background: var(--accent-soft); color: var(--accent);
+}
+.chapter-list a.empty { color: var(--muted); }
+.chapter-list a.empty .count { background: transparent; color: var(--muted); border: 1px solid var(--line); }
 
 /* ---------- Math ---------- */
 .math-text { overflow-wrap: anywhere; }

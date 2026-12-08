@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { useAuth } from '../lib/auth'
 import { useFileServerState } from '../lib/fileServer'
 import { supabase } from '../lib/supabase'
@@ -7,10 +7,22 @@ import { supabase } from '../lib/supabase'
 interface Chapter { id: number; subject_code: string; year: number; position: number; theme: string | null; title: string }
 interface Subject { code: string; label: string; position: number }
 
+// Consecutive chapters sharing a theme, so each theme is shown once above its chapters.
+function byTheme(list: Chapter[]): { theme: string | null; chapters: Chapter[] }[] {
+  const groups: { theme: string | null; chapters: Chapter[] }[] = []
+  for (const c of list) {
+    const last = groups[groups.length - 1]
+    if (last && last.theme === c.theme) last.chapters.push(c)
+    else groups.push({ theme: c.theme, chapters: [c] })
+  }
+  return groups
+}
+
 export function Home() {
   const [subjects, setSubjects] = useState<Subject[]>([])
   const [chapters, setChapters] = useState<Chapter[]>([])
   const [counts, setCounts] = useState<{ exams: number; exercises: number } | null>(null)
+  const [perChapter, setPerChapter] = useState<Map<number, number>>(new Map())
   const [error, setError] = useState<string | null>(null)
   const pc = useFileServerState()
   const { profile } = useAuth()
@@ -31,6 +43,13 @@ export function Home() {
       setChapters(c.data as Chapter[])
       setCounts({ exams: ex.count ?? 0, exercises: exo.count ?? 0 })
     })
+    // Validated exercises per chapter, shown next to each chapter (same scope as the search page).
+    supabase.from('exercises').select('chapter_id').eq('status', 'validated').not('chapter_id', 'is', null)
+      .then(({ data }) => {
+        const m = new Map<number, number>()
+        for (const r of (data ?? []) as { chapter_id: number }[]) m.set(r.chapter_id, (m.get(r.chapter_id) ?? 0) + 1)
+        setPerChapter(m)
+      })
   }, [])
 
   const withChapters = subjects.filter((s) => chapters.some((c) => c.subject_code === s.code))
@@ -77,14 +96,27 @@ export function Home() {
               {[1, 2].map((year) => (
                 <details className="panel year" key={year}>
                   <summary><h3>{year === 1 ? 'Première année' : 'Deuxième année'}</h3></summary>
-                  <ol className="chapter-list">
-                    {chapters.filter((c) => c.subject_code === s.code && c.year === year).map((c, i, arr) => (
-                      <li key={c.id}>
-                        {c.theme && c.theme !== arr[i - 1]?.theme && <span className="theme">{c.theme}</span>}
-                        {c.title}
-                      </li>
+                  <div className="chapter-groups">
+                    {byTheme(chapters.filter((c) => c.subject_code === s.code && c.year === year)).map((g, gi) => (
+                      <div className="chapter-group" key={gi}>
+                        {g.theme && <p className="theme">{g.theme}</p>}
+                        <ul className="chapter-list">
+                          {g.chapters.map((c) => {
+                            const n = perChapter.get(c.id) ?? 0
+                            return (
+                              <li key={c.id}>
+                                <Link to={`/recherche?matiere=${encodeURIComponent(c.subject_code)}&chapitre=${c.id}`}
+                                  className={n ? '' : 'empty'} title={`Voir les exercices du chapitre « ${c.title} »`}>
+                                  <span>{c.title}</span>
+                                  <span className="count" aria-label={`${n} exercice${n > 1 ? 's' : ''}`}>{n}</span>
+                                </Link>
+                              </li>
+                            )
+                          })}
+                        </ul>
+                      </div>
                     ))}
-                  </ol>
+                  </div>
                 </details>
               ))}
             </div>
