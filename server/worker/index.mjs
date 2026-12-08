@@ -27,7 +27,7 @@ const db = createClient(`https://${required('SUPABASE_PROJECT_REF')}.supabase.co
 const HANDLERS = { extract: handleExtract, hint: handleHint, solution: handleSolution }
 // Users wait for these: they go first and run at any hour.
 const INTERACTIVE = ['hint', 'solution']
-const VERSION = '4' // 4: figures cropped from the PDF (figures_only jobs)
+const VERSION = '5' // 4: figures cropped from the PDF (figures_only jobs); 5: nightly quota counts finished jobs
 
 let busy = false
 let pausedUntil = 0
@@ -44,14 +44,22 @@ async function extractMode() {
   const w = await settings()
   const { inside, startedAt } = windowState(new Date(), w)
   if (!inside) return { onlyNow: true, why: 'hors de la plage de nuit' }
-  const { count } = await db.from('jobs').select('id', { count: 'exact', head: true })
-    .eq('type', 'extract').gte('locked_at', startedAt.toISOString()).not('payload->>now', 'eq', 'true')
+  // locked_at keeps the time a job was claimed once it is done or failed (see finish), so this
+  // counts every night job started since the window opened. A missing "now" key is NULL in SQL:
+  // `not eq true` alone would leave out every night job.
+  const { count, error } = await db.from('jobs').select('id', { count: 'exact', head: true })
+    .eq('type', 'extract').gte('locked_at', startedAt.toISOString())
+    .or('payload->>now.is.null,payload->>now.neq.true')
+  if (error) { log.error('extract quota:', error.message); return { onlyNow: true, why: 'quota illisible' } }
   if ((count ?? 0) >= w.per_night) return { onlyNow: true, why: `quota de la nuit atteint (${count}/${w.per_night})` }
   return { onlyNow: false, why: `nuit, ${count ?? 0}/${w.per_night}` }
 }
 
-async function finish(/** @type {any} */ job, /** @type {object} */ patch) {
-  const { error } = await db.from('jobs').update({ locked_at: null, ...patch }).eq('id', job.id)
+async function finish(/** @type {any} */ job, /** @type {{ status: string } & Record<string, unknown>} */ patch) {
+  // A job going back to the queue is no longer claimed; a finished one keeps locked_at, which the
+  // nightly quota counts.
+  const clear = patch.status === 'queued' ? { locked_at: null } : {}
+  const { error } = await db.from('jobs').update({ ...clear, ...patch }).eq('id', job.id)
   if (error) log.error(`job ${job.id}: could not save result: ${error.message}`)
 }
 
