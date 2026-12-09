@@ -2,7 +2,7 @@
 <html lang="fr" data-theme="cahier" data-mode="auto">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
     <meta name="robots" content="noindex, nofollow" />
     <meta name="theme-color" content="#f3f5fa" />
     <link rel="icon" type="image/svg+xml" href="/annales-tsi/favicon.svg" />
@@ -24,6 +24,8 @@
         if (t.theme) document.documentElement.dataset.theme = t.theme;
         if (t.mode) document.documentElement.dataset.mode = t.mode;
       } catch (e) { /* storage unavailable */ }
+      // No pinch zoom on phones: iOS Safari ignores user-scalable=no, so block its gesture events too.
+      document.addEventListener('gesturestart', function (e) { e.preventDefault() }, { passive: false });
     </script>
   </head>
   <body>
