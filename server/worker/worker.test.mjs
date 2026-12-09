@@ -90,3 +90,56 @@ test('solution parts are joined in numeric order', () => {
   assert.equal(readSolution(d), ['A', 'B', 'C'].map((c) => c.repeat(60)).join('\n\n'))
   assert.throws(() => readSolution(fs.mkdtempSync(path.join(os.tmpdir(), 'sol-'))), /absent/)
 })
+
+// --- Figures -------------------------------------------------------------------------------
+import { execFileSync } from 'node:child_process'
+import { cropFigures, figureMarkdown, findPlaceholders, linkFigures, readFigureMatches, storedPaths } from './figures.mjs'
+import { figureRule } from './extract.mjs'
+
+const hasPoppler = (() => { try { execFileSync('pdftoppm', ['-v'], { stdio: 'ignore' }); return true } catch { return false } })()
+
+test('figures are found and cropped, formulas and header rules are not', { skip: !hasPoppler && 'poppler absent' }, async () => {
+  // fixtures/figures.pdf: page 1 = header rule, a fraction, an RC circuit with labels, a table, a framed line;
+  // page 2 = a graph with axis labels, then two diagrams side by side.
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'figs-'))
+  const figs = await cropFigures(new URL('./fixtures/figures.pdf', import.meta.url).pathname, out, [1, 2], 2)
+  const circuit = figs.find((f) => f.below.startsWith('Figure 1'))
+  assert.ok(circuit, 'circuit found')
+  assert.equal(circuit.page, 1)
+  // Labels R, C, e(t), u(t) are inside the crop: about 305 x 131 points.
+  assert.ok(circuit.box.x1 - circuit.box.x0 > 280 && circuit.box.y1 - circuit.box.y0 > 120)
+  assert.ok(figs.find((f) => f.below.startsWith('Figure 2')), 'graph found')
+  assert.ok(figs.find((f) => f.below.startsWith('Figure 3')) && figs.find((f) => f.below.startsWith('Figure 4')), 'side by side diagrams kept apart')
+  assert.ok(figs.every((f) => f.box.y1 - f.box.y0 > 25), 'no fraction bar or header rule')
+  for (const f of figs) assert.ok(fs.statSync(path.join(out, f.file)).size > 500, `${f.file} written`)
+  assert.match(figureRule(figs), /fig-p01-1\.png/)
+})
+
+test('crops placed by Claude are uploaded and linked', async () => {
+  const md = 'Texte.\n\n![Figure 1 : Circuit](fig-p01-1.png)\n\n![Figure 9 : inventée](fig-p09-9.png)\n'
+  const r = await linkFigures(md, async (f) => (f === 'fig-p01-1.png' ? 'exam-3/abc.png' : null))
+  assert.equal(r.markdown, 'Texte.\n\n![Figure 1 : Circuit](figures/exam-3/abc.png)\n\n> **[Figure]** Figure 9 : inventée\n')
+  assert.deepEqual(r.used, ['fig-p01-1.png'])
+  assert.deepEqual([...storedPaths([r.markdown, '![x](figures/exam-3/def.png)'])], ['exam-3/abc.png', 'exam-3/def.png'])
+})
+
+test('placeholders of old extractions are found and replaced', () => {
+  const ex1 = { id: 7, number: 1, statement_latex: 'On étudie le montage.\n\n> **[Figure 3, page 7]** Circuit étudié\n\n**Q 1.** Calculer.' }
+  const ex2 = { id: 8, number: 2, statement_latex: '> **[Document réponse, page 12]**\nFin.' }
+  const ph = findPlaceholders([ex1, ex2])
+  assert.equal(ph.length, 2)
+  assert.deepEqual({ ...ph[0], line: undefined }, { id: 'P1', exercise_id: 7, number: 1, line: undefined, label: 'Figure 3', legend: 'Circuit étudié', page: 7, before: 'On étudie le montage.', after: '**Q 1.** Calculer.' })
+  assert.equal(ph[1].page, 12)
+  assert.equal(figureMarkdown(ph[0], ['exam-1/a.png', 'exam-1/b.png']), '![Figure 3 : Circuit étudié](figures/exam-1/a.png)\n\n![Figure 3 : Circuit étudié](figures/exam-1/b.png)')
+  const m = readFigureMatches({ matches: [
+    { placeholder: 'P1', images: ['fig-p07-1.png', 'nope.png'] },
+    { placeholder: 'P2', images: ['fig-p07-1.png'] },   // already used
+    { placeholder: 'P9', images: ['fig-p12-1.png'] },   // unknown placeholder
+  ], notes: 'ok' }, new Set(['P1', 'P2']), new Set(['fig-p07-1.png', 'fig-p12-1.png']))
+  assert.deepEqual([...m.matches], [['P1', ['fig-p07-1.png']]])
+  assert.throws(() => readFigureMatches({}, new Set(), new Set()), /matches/)
+})
+
+test('figures do not pollute the indexed text', () => {
+  assert.equal(exerciseText({ statement_latex: 'A ![Figure 1 : Circuit](figures/exam-1/a.png) B' }, null, 500), '\n\nA Figure 1 : Circuit B')
+})

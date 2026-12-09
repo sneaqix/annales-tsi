@@ -99,7 +99,7 @@ export async function searchExercises(f: SearchFilters, offset = 0, limit = 30):
 
 /** Short Markdown preview that does not cut a formula in half. */
 export function previewText(md: string, max = 380): string {
-  const lines = md.split('\n').filter((l) => !/^\s*(#|>|\|)/.test(l))
+  const lines = md.split('\n').filter((l) => !/^\s*(#|>|\||!\[)/.test(l))
   let t = lines.join('\n').replace(/\n{3,}/g, '\n\n').trim()
   if (t.length > max) {
     t = t.slice(0, max)

@@ -58,6 +58,18 @@ cd web && npm install && npm run dev   # http://localhost:5173/annales-tsi/
   Claude runs with: read only inside its temp folder, write only in `out/`, no shell, no web, no MCP,
   no project settings, and an environment without the secrets. Failed working folders are kept in
   `~/.cache/annales-worker/failed/<job id>`.
+- Figures (worker v4): before calling Claude, `server/worker/figures.mjs` finds the drawings of each page with
+  poppler only (gray render, words of the text layer and long rules erased, remaining ink grouped into blocks,
+  nearby short labels added) and crops them at 200 dpi as `fig-pNN-K.png`. Claude looks at each crop, places
+  the real figures as `![Figure 3 : légende](fig-p07-1.png)` and leaves out tables, frames and logos. The
+  worker uploads them to the public Storage bucket `figures` (created by the worker on first use) as
+  `exam-<id>/<hash>.png` and writes `figures/exam-<id>/<hash>.png` in the Markdown; the site turns that into
+  the public URL. Unused files of an exam are removed after each run. Settings: `figures` in `config.json`
+  (`"enabled": false` to go back to placeholder lines). Scanned pages are skipped.
+- Papers extracted before v4 have placeholder lines (`> **[Figure 3, page 7]** …`). The admin button
+  "Ajouter les schémas aux sujets déjà extraits" queues `{"exam_id": …, "figures_only": true}` jobs (night
+  window): Claude only says which crop replaces which line, the worker changes those lines and nothing else,
+  validated exercises included. Hint and solution jobs copy the figures next to `exercice.md` for Claude.
 - Embeddings: Ollama as a user service (`annales-ollama`, CPU, installed in `~/.local/opt/ollama`),
   model `hf.co/gpustack/bge-m3-GGUF:Q8_0` (bge-m3 quantised to 8 bits: this CPU has AVX but no F16C,
   float16 weights ran ~6x slower). The worker indexes title + chapter + notions + first 500 characters of

@@ -27,7 +27,7 @@ const db = createClient(`https://${required('SUPABASE_PROJECT_REF')}.supabase.co
 const HANDLERS = { extract: handleExtract, hint: handleHint, solution: handleSolution }
 // Users wait for these: they go first and run at any hour.
 const INTERACTIVE = ['hint', 'solution']
-const VERSION = '3'
+const VERSION = '4' // 4: figures cropped from the PDF (figures_only jobs)
 
 let busy = false
 let pausedUntil = 0

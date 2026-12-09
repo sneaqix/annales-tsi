@@ -3,11 +3,13 @@
 // (payload.document_id) into draft exercises / draft solutions.
 // The PDF text layer is extracted locally (pdf.mjs); Claude only rebuilds the LaTeX,
 // splits and tags. Results always arrive as drafts for the admin to validate.
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { runClaude } from './claude.mjs'
-import { preparePdf, renderPages } from './pdf.mjs'
+import { cropFigures, figureMarkdown, figuresList, findPlaceholders, linkFigures, readFigureMatches, storedPaths } from './figures.mjs'
+import { pageCount, preparePdf, renderPages } from './pdf.mjs'
 
 const PROMPTS = new URL('./prompts/', import.meta.url).pathname
 const ROOT = path.resolve(process.env.FILES_ROOT || '/srv/annales')
@@ -25,6 +27,30 @@ function imagesLine(/** @type {Array<{ page: number, image: string | null, reaso
   if (!imgs.length) return 'aucune (tout est en texte).'
   return 'seulement pour ces pages, où la couche texte manque ou est abîmée : '
     + imgs.map((r) => `\`${r.image}\` (${r.reason})`).join(', ') + '.'
+}
+
+const NO_FIGURE_RULE = `Aucune figure n'a été découpée dans ce sujet. Tu ne vois pas les figures (sauf sur une image de page fournie) : mets une ligne à leur place exacte avec leur légende telle qu'elle apparaît dans le texte, sans rien inventer :
+\`> **[Figure 3, page 7]** Circuit étudié\`
+Si une image de la page est fournie, tu peux ajouter une phrase de description utile pour comprendre l'énoncé.
+Document réponse à compléter : signale-le de la même manière (\`> **[Document réponse, page 12]** …\`).`
+
+/** The figures section of the extraction prompt. */
+export function figureRule(/** @type {import('./figures.mjs').Figure[]} */ figures) {
+  if (!figures.length) return NO_FIGURE_RULE
+  return `Le worker a découpé automatiquement les dessins du PDF en images (dans le dossier courant) :
+
+${figuresList(figures)}
+
+Ouvre chacune avec l'outil Read pour voir ce qu'elle montre. À la place exacte de chaque figure dans l'énoncé, mets son image sur une ligne à part, avec la légende du sujet :
+\`![Figure 3 : Circuit étudié](fig-p07-1.png)\`
+
+- Reprends la légende du sujet telle quelle (souvent le texte « en dessous » ou « au-dessus » de l'image dans la liste), sans rien inventer. S'il n'y en a pas, quelques mots neutres (« Schéma du montage »).
+- Une figure coupée en plusieurs images (sous-figures a, b…, ou morceaux) : mets toutes ses images à la suite, chacune sur sa ligne, dans l'ordre de lecture.
+- Une image qui n'est pas une figure (tableau, formule ou texte encadré, logo, en-tête, morceau de formule) : ne l'utilise pas. Les tableaux restent des tableaux Markdown, le texte reste du texte.
+- N'utilise chaque image qu'une fois, dans l'exercice où se trouve la figure. Si des données communes avec une figure sont recopiées dans plusieurs exercices, mets l'image dans le premier et la ligne de remplacement ci-dessous dans les autres.
+- Ne décris pas en texte ce que l'image montre déjà.
+- Une figure du sujet sans image dans la liste (oubliée par le découpage) : mets une ligne à sa place avec sa légende, sans rien inventer : \`> **[Figure 3, page 7]** Circuit étudié\`.
+- Document réponse à compléter : son image s'il y en a une, sinon \`> **[Document réponse, page 12]** …\`.`
 }
 
 class OutputError extends Error {}
@@ -107,6 +133,54 @@ function ok(/** @type {{ data: any, error: any }} */ r, /** @type {string} */ wh
   return r.data
 }
 
+// Figures go to the public Storage bucket `figures`, as exam-<exam id>/<content hash>.png:
+// the papers are public documents, and a public bucket lets the site show them as plain images.
+const BUCKET = 'figures'
+let bucketReady = false
+
+async function ensureBucket(/** @type {any} */ db) {
+  if (bucketReady) return
+  const { data } = await db.storage.getBucket(BUCKET)
+  if (!data) {
+    const { error } = await db.storage.createBucket(BUCKET, { public: true, fileSizeLimit: '5MB', allowedMimeTypes: ['image/png'] })
+    if (error && !/already exists|duplicate/i.test(error.message)) throw new Error(`création du stockage des figures : ${error.message}`)
+  }
+  bucketReady = true
+}
+
+/** Uploads a crop of the working folder; returns its path in the bucket. */
+function figureUploader(/** @type {any} */ db, /** @type {number} */ examId, /** @type {string} */ dir, /** @type {Set<string>} */ known) {
+  /** @type {Map<string, string>} */
+  const done = new Map()
+  return async (/** @type {string} */ file) => {
+    if (!known.has(file)) return null
+    const cached = done.get(file)
+    if (cached) return cached
+    await ensureBucket(db)
+    const buf = fs.readFileSync(path.join(dir, file))
+    const key = `exam-${examId}/${crypto.createHash('sha256').update(buf).digest('hex').slice(0, 20)}.png`
+    const { error } = await db.storage.from(BUCKET).upload(key, buf, { contentType: 'image/png', upsert: true, cacheControl: '31536000' })
+    if (error) throw new Error(`envoi de la figure ${file} : ${error.message}`)
+    done.set(file, key)
+    return key
+  }
+}
+
+/** Removes the stored figures of an exam that no exercise uses any more. Never fails the job. */
+async function cleanupFigures(/** @type {any} */ db, /** @type {number} */ examId, /** @type {(m: string) => void} */ say) {
+  try {
+    const { data: rows, error } = await db.from('exercises').select('statement_latex').eq('exam_id', examId)
+    if (error) throw new Error(error.message)
+    const keep = storedPaths(rows.map((/** @type {any} */ r) => r.statement_latex))
+    const { data: files, error: e2 } = await db.storage.from(BUCKET).list(`exam-${examId}`, { limit: 1000 })
+    if (e2) throw new Error(e2.message)
+    const stale = (files ?? []).map((/** @type {any} */ f) => `exam-${examId}/${f.name}`).filter((/** @type {string} */ k) => !keep.has(k))
+    if (stale.length) await db.storage.from(BUCKET).remove(stale)
+  } catch (e) {
+    say(`figure cleanup skipped: ${/** @type {Error} */ (e).message}`)
+  }
+}
+
 /**
  * @param {import('@supabase/supabase-js').SupabaseClient} db
  * @param {any} job
@@ -116,6 +190,7 @@ function ok(/** @type {{ data: any, error: any }} */ r, /** @type {string} */ wh
 export async function handleExtract(db, job, cfg, say) {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), `annales-job-${job.id}-`))
   try {
+    if (job.payload?.exam_id && job.payload?.figures_only) return await addFigures(db, job, cfg, say, work)
     if (job.payload?.exam_id) return await extractExam(db, job, cfg, say, work)
     if (job.payload?.document_id) return await extractSolution(db, job, cfg, say, work)
     throw new Error('tâche extract sans exam_id ni document_id')
@@ -146,7 +221,9 @@ async function extractExam(/** @type {any} */ db, /** @type {any} */ job, /** @t
   const pdf = path.join(ROOT, exam.local_pdf_path)
   const { pages, report } = await preparePdf(pdf, work, cfg.pdf)
   const images = report.filter((r) => r.image).length
-  say(`exam ${exam.id} (${bankName} ${exam.year} ${exam.epreuve_key}): ${pages} pages, ${images} image(s)`)
+  const figures = cfg.figures?.enabled === false ? []
+    : await cropFigures(pdf, work, report.filter((r) => r.reason !== 'page sans texte (scannée ?)').map((r) => r.page), pages, cfg.figures)
+  say(`exam ${exam.id} (${bankName} ${exam.year} ${exam.epreuve_key}): ${pages} pages, ${images} image(s), ${figures.length} figure crop(s)`)
 
   const chapterList = chapters.length
     ? chapters.map((/** @type {any} */ c) => `- ${c.id} : ${c.year === 1 ? '1re' : '2e'} année${c.theme ? ` · ${c.theme}` : ''} · ${c.title}`).join('\n')
@@ -164,6 +241,7 @@ async function extractExam(/** @type {any} */ db, /** @type {any} */ job, /** @t
       : 'ne découpe pas : tout le sujet forme un seul exercice, numéro 0.',
     number_rule: exam.split ? '' : ' (ici un seul exercice, numéro 0)',
     chapters: chapterList,
+    figure_rule: figureRule(figures),
   })
   const outDir = path.join(work, 'out')
   const runs = [await runClaude({ cwd: work, prompt: makePrompt(), model: cfg.model, timeoutMs: cfg.timeoutMinutes * 60_000 })]
@@ -192,6 +270,15 @@ async function extractExam(/** @type {any} */ db, /** @type {any} */ job, /** @t
     chapterIds: new Set(chapters.map((/** @type {any} */ c) => c.id)), pages, split: exam.split,
   })
 
+  // Upload the crops Claude placed and point the Markdown to them.
+  const upload = figureUploader(db, exam.id, work, new Set(figures.map((f) => f.file)))
+  let placed = 0
+  for (const e of out.exercises) {
+    const linked = await linkFigures(e.statement_latex, upload)
+    e.statement_latex = linked.markdown
+    placed += linked.used.length
+  }
+
   // Replace previous drafts of this exam (validated exercises were checked above).
   ok(await db.from('exercises').delete().eq('exam_id', exam.id).eq('status', 'draft'), 'suppression des brouillons')
   const rows = out.exercises.map((e) => ({
@@ -199,11 +286,76 @@ async function extractExam(/** @type {any} */ db, /** @type {any} */ job, /** @t
     subject_code: exam.subject_code, chapter_id: e.chapter_id, notions: e.notions, difficulty: e.difficulty, status: 'draft',
   }))
   ok(await db.from('exercises').insert(rows), 'insertion des exercices')
+  await cleanupFigures(db, exam.id, say)
   const unknown = out.exercises.filter((e) => e.unknownChapter).map((e) => e.number)
   return {
     kind: 'exam', exam_id: exam.id, exercises: rows.length, titles: rows.map((r) => r.title),
     notes: out.notes + (unknown.length ? `\nChapitre inconnu ignoré pour l'exercice ${unknown.join(', ')}.` : ''),
-    pages, images: report.filter((r) => r.image).length, passes: runs.length, unreadable_pages: stillUnreadable,
+    pages, images: report.filter((r) => r.image).length, figures: placed, figure_crops: figures.length, passes: runs.length, unreadable_pages: stillUnreadable,
+    model: cfg.model, cost_usd: run.costUsd, duration_ms: run.durationMs, turns: run.turns,
+    tokens: { input: run.usage.input_tokens, cache_read: run.usage.cache_read_input_tokens, cache_write: run.usage.cache_creation_input_tokens, output: run.usage.output_tokens },
+  }
+}
+
+/**
+ * "figures_only" extraction: for an exam extracted before figures existed, puts the cropped figures
+ * in place of the placeholder lines (`> **[Figure 3, page 7]** …`) of its exercises, drafts and
+ * validated ones alike. Claude only says which crop goes where; nothing else of the text changes.
+ */
+async function addFigures(/** @type {any} */ db, /** @type {any} */ job, /** @type {any} */ cfg, /** @type {(m: string) => void} */ say, /** @type {string} */ work) {
+  const { exam, bankName, subjectLabel } = await examContext(db, Number(job.payload.exam_id))
+  if (!exam.local_pdf_path) throw new Error('pas de PDF de sujet pour cette épreuve')
+  const exercises = ok(await db.from('exercises').select('id, number, statement_latex').eq('exam_id', exam.id).order('number'), 'exercices')
+  const placeholders = findPlaceholders(exercises)
+  const base = { kind: 'figures', exam_id: exam.id, placeholders: placeholders.length }
+  if (!placeholders.length) return { ...base, figures: 0, exercises: 0, notes: 'Aucune ligne de figure à remplacer.' }
+
+  const pdf = path.join(ROOT, exam.local_pdf_path)
+  const pages = await pageCount(pdf)
+  const wanted = new Set()
+  for (const p of placeholders) {
+    if (!p.page) { for (let i = 1; i <= pages; i++) wanted.add(i); break }
+    for (const q of [p.page - 1, p.page, p.page + 1]) if (q >= 1 && q <= pages) wanted.add(q)
+  }
+  const figures = cfg.figures?.enabled === false ? [] : await cropFigures(pdf, work, [...wanted].sort((a, b) => a - b), pages, cfg.figures)
+  say(`exam ${exam.id}: ${placeholders.length} placeholder(s), ${figures.length} figure crop(s)`)
+  if (!figures.length) return { ...base, figures: 0, exercises: 0, figure_crops: 0, notes: 'Aucun dessin trouvé dans le PDF sur les pages concernées.' }
+
+  const prompt = fill(fs.readFileSync(path.join(PROMPTS, 'figures.md'), 'utf8'), {
+    bank_name: bankName, year: exam.year, epreuve_label: exam.epreuve_label, subject_label: subjectLabel,
+    placeholders: placeholders.map((p) => `- **${p.id}** (exercice ${p.number}) : \`${p.line.trim()}\`\n  avant : ${p.before.trim().slice(0, 200) || '(début)'}\n  après : ${p.after.trim().slice(0, 200) || '(fin)'}`).join('\n'),
+    figures: figuresList(figures),
+  })
+  const run = await runClaude({ cwd: work, prompt, model: cfg.model, timeoutMs: cfg.timeoutMinutes * 60_000 })
+  const p = path.join(work, 'out', 'figures.json')
+  if (!fs.existsSync(p)) throw new Error('figures.json absent : Claude n’a pas terminé')
+  let data
+  try { data = JSON.parse(fs.readFileSync(p, 'utf8')) } catch { throw new Error('figures.json illisible') }
+  const { matches, notes } = readFigureMatches(data, new Set(placeholders.map((x) => x.id)), new Set(figures.map((f) => f.file)))
+
+  // Read the statements again just before writing: an admin may have edited one meanwhile.
+  const fresh = ok(await db.from('exercises').select('id, statement_latex').eq('exam_id', exam.id), 'exercices')
+  const upload = figureUploader(db, exam.id, work, new Set(figures.map((f) => f.file)))
+  let placed = 0
+  let changed = 0
+  for (const e of fresh) {
+    let text = e.statement_latex
+    for (const ph of placeholders.filter((x) => x.exercise_id === e.id && matches.has(x.id))) {
+      if (!text.includes(ph.line)) continue
+      const keys = []
+      for (const f of /** @type {string[]} */ (matches.get(ph.id))) { const k = await upload(f); if (k) keys.push(k) }
+      // Blank lines around: the image must be a paragraph of its own.
+      text = text.replace(ph.line, `\n${figureMarkdown(ph, keys)}\n`)
+      placed += keys.length
+    }
+    if (text !== e.statement_latex) {
+      ok(await db.from('exercises').update({ statement_latex: text }).eq('id', e.id), 'mise à jour de l’énoncé')
+      changed++
+    }
+  }
+  await cleanupFigures(db, exam.id, say)
+  return {
+    ...base, figures: placed, exercises: changed, figure_crops: figures.length, notes,
     model: cfg.model, cost_usd: run.costUsd, duration_ms: run.durationMs, turns: run.turns,
     tokens: { input: run.usage.input_tokens, cache_read: run.usage.cache_read_input_tokens, cache_write: run.usage.cache_creation_input_tokens, output: run.usage.output_tokens },
   }
