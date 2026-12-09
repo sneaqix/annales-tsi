@@ -18,6 +18,11 @@ async function queueExtract(payload: Record<string, unknown>): Promise<string | 
   return /duplicate|unique/i.test(error.message) ? 'Déjà en file.' : error.message
 }
 
+// Placeholder line left where a figure goes by extractions made before figures were cropped.
+const FIGURE_PLACEHOLDER = /^>[ \t]*\*\*\[[^\]\n]+\]\*\*/m
+// First worker version that crops figures and runs {"figures_only": true} jobs.
+const FIGURES_WORKER_VERSION = 4
+
 const IMPORT_SOURCES = ['ups', 'upsti', 'prof', 'cahier_de_prepa', 'doc_solus', 'me', 'other'] as const
 
 function useAdminData() {
@@ -117,6 +122,7 @@ function Coverage({ banks, exams, docs, pcOnline, exStats, jobs, onChange }: { b
 }
 
 function ExtractState({ exam, stats, job, onChange }: { exam: Exam; stats?: { total: number; validated: number }; job?: Job; onChange: () => void }) {
+  if (stats?.total && job?.payload.figures_only) return <span className="tag">{job.status === 'running' ? 'schémas en cours…' : 'schémas en file'}</span>
   if (stats?.total) {
     const done = stats.validated === stats.total
     return <Link className={'tag link ' + (done ? 'ok' : 'warn')} to={`/admin/valider/${exam.id}`}>{done ? `${stats.total} exos validés` : `valider ${stats.total - stats.validated}/${stats.total}`}</Link>
@@ -132,7 +138,8 @@ function ExtractState({ exam, stats, job, onChange }: { exam: Exam; stats?: { to
 }
 
 function ExtractionPanel({ exams, exStats, jobs, onChange }: { exams: Exam[]; exStats: ExStats; jobs: Job[]; onChange: () => void }) {
-  const [hb, setHb] = useState<{ at: string; model: string; busy: boolean; paused_until: string | null } | null>(null)
+  const [hb, setHb] = useState<{ at: string; model: string; busy: boolean; paused_until: string | null; version?: string } | null>(null)
+  const [withPlaceholders, setWithPlaceholders] = useState<Set<number>>(new Set())
   const [win, setWin] = useState<{ start_hour: number; end_hour: number; per_night: number } | null>(null)
   const [msg, setMsg] = useState<string | null>(null)
   useEffect(() => {
@@ -143,14 +150,34 @@ function ExtractionPanel({ exams, exStats, jobs, onChange }: { exams: Exam[]; ex
       }
     })
   }, [jobs])
+  // Exams whose exercises still have figure placeholder lines (extracted before figures existed).
+  const figureJobsDone = jobs.filter((j) => j.payload.figures_only && j.status === 'done').length
+  useEffect(() => {
+    supabase.from('exercises').select('exam_id, statement_latex').then(({ data }) => {
+      setWithPlaceholders(new Set((data ?? []).filter((r) => FIGURE_PLACEHOLDER.test(r.statement_latex)).map((r) => r.exam_id as number)))
+    })
+  }, [figureJobsDone])
   const alive = hb && Date.now() - new Date(hb.at).getTime() < 3 * 60_000
+  const figuresReady = Number(hb?.version ?? 0) >= FIGURES_WORKER_VERSION
+  // An exam already tried once is not offered again (its leftover lines had no matching drawing).
+  const figuresTried = new Set(jobs.filter((j) => j.payload.figures_only && j.status === 'done').map((j) => Number(j.payload.exam_id)))
+  const figurePending = exams.filter((e) => e.local_pdf_path && withPlaceholders.has(e.id) && !figuresTried.has(e.id) && !activeJob(jobs, 'exam_id', e.id))
   const pending = exams.filter((e) => e.local_pdf_path && !exStats[e.id]?.total && !activeJob(jobs, 'exam_id', e.id))
   const queued = jobs.filter((j) => j.status === 'queued').length
   const recent = jobs.filter((j) => j.status !== 'queued').slice(0, 12)
   const label = (j: Job) => {
     const e = exams.find((x) => x.id === Number(j.payload.exam_id ?? j.result?.exam_id))
     const base = e ? `${e.bank_code === 'ccinp' ? 'CCINP' : 'Centrale'} ${e.year} · ${e.epreuve_label}` : `tâche ${j.id}`
+    if (j.payload.figures_only) return `Schémas · ${base}`
     return j.payload.document_id ? `Corrigé · ${base}` : base
+  }
+
+  async function queueFigures() {
+    if (!confirm(`Ajouter les schémas à ${figurePending.length} sujet(s) déjà extrait(s) ? Ils seront traités la nuit. Seules les lignes « [Figure …] » des énoncés changent, même pour les exercices validés.`)) return
+    let n = 0
+    for (const e of figurePending) if (!(await queueExtract({ exam_id: e.id, figures_only: true }))) n++
+    setMsg(`${n} sujet(s) mis en file pour les schémas.`)
+    onChange()
   }
 
   async function queueAll() {
@@ -175,6 +202,14 @@ function ExtractionPanel({ exams, exStats, jobs, onChange }: { exams: Exam[]; ex
         </button>
         <span className="legend">{queued} en file{msg ? ` · ${msg}` : ''}</span>
       </div>
+      {(figurePending.length > 0 || !figuresReady) && (
+        <div className="row-actions">
+          <button type="button" className="ghost small" disabled={!figurePending.length || !figuresReady} onClick={queueFigures}>
+            Ajouter les schémas aux sujets déjà extraits ({figurePending.length})
+          </button>
+          {!figuresReady && hb && <span className="legend">Le PC n’a pas encore la mise à jour des schémas (worker v{hb.version ?? '?'}, il faut la v{FIGURES_WORKER_VERSION}).</span>}
+        </div>
+      )}
       {recent.length > 0 && (
         <ul className="job-list">
           {recent.map((j) => {
@@ -184,7 +219,8 @@ function ExtractionPanel({ exams, exStats, jobs, onChange }: { exams: Exam[]; ex
                 <div>
                   <strong>{label(j)}</strong>
                   <span className="legend">
-                    {j.status === 'done' && `${r.exercises ?? r.solutions} ${r.kind === 'solution' ? 'corrigé(s)' : 'exercice(s)'} · ${Math.round(Number(r.duration_ms) / 1000)} s · ${r.model} · ≈ ${Number(r.cost_usd ?? 0).toFixed(2)} $ équivalent API${Number(r.images) ? ` · ${r.images} image(s)` : ''}`}
+                    {j.status === 'done' && r.kind === 'figures' && `${r.figures} schéma(s) placé(s) pour ${r.placeholders} emplacement(s)${r.model ? ` · ${Math.round(Number(r.duration_ms) / 1000)} s · ${r.model}` : ''}`}
+                    {j.status === 'done' && r.kind !== 'figures' && `${r.exercises ?? r.solutions} ${r.kind === 'solution' ? 'corrigé(s)' : 'exercice(s)'} · ${Math.round(Number(r.duration_ms) / 1000)} s · ${r.model} · ≈ ${Number(r.cost_usd ?? 0).toFixed(2)} $ équivalent API${Number(r.images) ? ` · ${r.images} image(s)` : ''}${Number(r.figures) ? ` · ${r.figures} schéma(s)` : ''}`}
                     {j.status === 'running' && 'en cours…'}
                     {j.status === 'error' && `échec : ${j.error}`}
                     {' · '}{new Date(j.updated_at).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}

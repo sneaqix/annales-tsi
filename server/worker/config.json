@@ -8,6 +8,10 @@
     "garbledCharsPerPage": 3,
     "imageDpi": 110
   },
+  "figures": {
+    "enabled": true,
+    "cropDpi": 200
+  },
   "embedding": {
     "model": "hf.co/gpustack/bge-m3-GGUF:Q8_0",
     "url": "http://127.0.0.1:11434",

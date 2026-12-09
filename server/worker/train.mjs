@@ -6,6 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { runClaude } from './claude.mjs'
 import { fill } from './extract.mjs'
+import { storedPaths } from './figures.mjs'
 
 const PROMPTS = new URL('./prompts/', import.meta.url).pathname
 
@@ -20,12 +21,26 @@ async function prepare(/** @type {any} */ db, /** @type {any} */ job) {
   if (!Number.isInteger(id)) throw new Error('exercise_id manquant')
   const ex = ok(await db.from('exercises').select('*, exams(year, epreuve_label, banks(name))').eq('id', id).single(), 'exercice')
   const work = fs.mkdtempSync(path.join(os.tmpdir(), `annales-job-${job.id}-`))
-  fs.writeFileSync(path.join(work, 'exercice.md'), ex.statement_latex)
+  // Figures: copied next to exercice.md so that Claude can look at them.
+  const figures = []
+  let statement = ex.statement_latex
+  for (const key of storedPaths([ex.statement_latex])) {
+    const { data, error } = await db.storage.from('figures').download(key)
+    if (error || !data) continue
+    const file = `figure-${figures.length + 1}.png`
+    fs.writeFileSync(path.join(work, file), Buffer.from(await data.arrayBuffer()))
+    statement = statement.split(`figures/${key}`).join(file)
+    figures.push(file)
+  }
+  fs.writeFileSync(path.join(work, 'exercice.md'), statement)
   const vars = {
     bank_name: ex.exams?.banks?.name ?? '', year: ex.exams?.year ?? '', epreuve_label: ex.exams?.epreuve_label ?? '',
     number: ex.number, title: ex.title ?? '(sans titre)',
   }
-  return { ex, work, vars }
+  const figuresNote = figures.length
+    ? `\n\n## Figures\n\nL'énoncé contient ${figures.length} figure(s) : ${figures.map((f) => `\`${f}\``).join(', ')}, dans le dossier courant et citées dans \`exercice.md\`. Ouvre-les avec l'outil Read : elles font partie de l'énoncé. Ne mets pas d'image dans ta réponse.`
+    : ''
+  return { ex, work, vars, figuresNote }
 }
 
 const usageOf = (/** @type {any} */ run, /** @type {string} */ model) => ({
@@ -65,7 +80,7 @@ export function readSolution(/** @type {string} */ outDir) {
 export async function handleHint(db, job, cfg, say) {
   const existing = ok(await db.from('hints').select('level').eq('exercise_id', Number(job.payload.exercise_id)), 'indices')
   if (existing.length >= 3) return { kind: 'hint', exercise_id: Number(job.payload.exercise_id), skipped: 'déjà disponibles' }
-  const { ex, work, vars } = await prepare(db, job)
+  const { ex, work, vars, figuresNote } = await prepare(db, job)
   try {
     // A validated solution, if any, helps Claude give hints that lead the right way.
     const sol = ok(await db.from('solutions').select('solution_latex').eq('exercise_id', ex.id).eq('visibility', 'shared')
@@ -76,7 +91,7 @@ export async function handleHint(db, job, cfg, say) {
       solutionLine = '- Corrigé de référence : fichier `corrige.md` (pour toi seulement : ne le recopie pas, sers-t\'en pour orienter les indices).'
     }
     say(`hints for exercise ${ex.id}`)
-    const prompt = fill(fs.readFileSync(path.join(PROMPTS, 'hints.md'), 'utf8'), { ...vars, solution_line: solutionLine })
+    const prompt = fill(fs.readFileSync(path.join(PROMPTS, 'hints.md'), 'utf8'), { ...vars, solution_line: solutionLine }) + figuresNote
     const run = await runClaude({ cwd: work, prompt, model: cfg.model, timeoutMs: cfg.timeoutMinutes * 60_000 })
     const hints = readHints(path.join(work, 'out'))
     ok(await db.from('hints').upsert(hints.map((h, i) => ({ exercise_id: ex.id, level: i + 1, hint_latex: h, source: 'claude' })),
@@ -98,10 +113,10 @@ export async function handleSolution(db, job, cfg, say) {
   const existing = ok(await db.from('solutions').select('id').eq('exercise_id', exId).eq('visibility', 'shared')
     .or('status.eq.validated,source.eq.claude').limit(1), 'corrigés')
   if (existing.length) return { kind: 'solution', exercise_id: exId, skipped: 'un corrigé existe déjà', solution_id: existing[0].id }
-  const { ex, work, vars } = await prepare(db, job)
+  const { ex, work, vars, figuresNote } = await prepare(db, job)
   try {
     say(`solution for exercise ${ex.id}`)
-    const prompt = fill(fs.readFileSync(path.join(PROMPTS, 'solution.md'), 'utf8'), vars)
+    const prompt = fill(fs.readFileSync(path.join(PROMPTS, 'solution.md'), 'utf8'), vars) + figuresNote
     const run = await runClaude({ cwd: work, prompt, model: cfg.model, timeoutMs: cfg.timeoutMinutes * 60_000 })
     const text = readSolution(path.join(work, 'out'))
     const row = ok(await db.from('solutions').insert({

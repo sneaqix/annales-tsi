@@ -52,7 +52,9 @@ export const toPgVector = (/** @type {number[]} */ v) => `[${v.map((x) => x.toFi
  */
 export function exerciseText(/** @type {{ title?: string | null, notions?: string[], statement_latex: string }} */ e, /** @type {string | null} */ chapter, /** @type {number} */ maxChars) {
   const head = [e.title, chapter, (e.notions ?? []).join(', ')].filter(Boolean).join('\n')
-  return `${head}\n\n${e.statement_latex.slice(0, maxChars)}`
+  // Figures count by their caption only.
+  const statement = e.statement_latex.replace(/!\[([^\]\n]*)\]\([^)\n]*\)/g, '$1')
+  return `${head}\n\n${statement.slice(0, maxChars)}`
 }
 
 /** Stored in exercises.embedding_model: changing the model or the strategy re-indexes everything. */
