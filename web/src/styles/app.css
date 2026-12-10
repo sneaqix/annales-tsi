@@ -314,15 +314,23 @@ table.coverage { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
 @media (max-width: 1000px) {
   .validate-grid { grid-template-columns: 1fr; }
 }
-/* Phone PDF viewer: pages drawn by pdf.js, full screen above the tab bar. */
+/* In-app PDF viewer: Retour bar fixed on top, pages drawn by pdf.js, own pinch zoom. */
 .pdf-sheet { position: fixed; inset: 0; z-index: 100; display: flex; flex-direction: column; background: var(--paper); }
 .pdf-sheet > header {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  padding: calc(env(safe-area-inset-top) + 10px) 16px 10px; border-bottom: 1px solid var(--line); background: var(--card);
+  flex: none; display: flex; align-items: center; gap: 10px;
+  padding: calc(env(safe-area-inset-top) + 8px) 12px 8px; border-bottom: 1px solid var(--line); background: var(--card);
 }
-.pdf-sheet-body { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 12px 12px calc(env(safe-area-inset-bottom) + 24px); }
-.pdf-pages canvas { display: block; width: 100%; height: auto; background: #fff; border-radius: 6px; }
-.pdf-pages .legend { margin: 12px 0 6px; }
+.pdf-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.pdf-zoom-ctl { display: flex; gap: 4px; }
+.pdf-zoom-ctl button { min-width: 40px; padding-inline: 8px; font-variant-numeric: tabular-nums; }
+.pdf-sheet-body {
+  flex: 1; overflow: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; touch-action: pan-x pan-y;
+  padding: 0 0 calc(env(safe-area-inset-bottom) + 24px);
+}
+.pdf-zoom { margin: 0 auto; padding: 0 10px; box-sizing: border-box; }
+.pdf-page { position: relative; width: 100%; background: #fff; border-radius: 4px; overflow: hidden; }
+.pdf-page canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.pdf-pages .legend { margin: 10px 0 4px; }
 
 /* ---------- Search ---------- */
 .search-bar { display: flex; gap: 8px; }

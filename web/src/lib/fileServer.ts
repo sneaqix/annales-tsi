@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { showPdf } from './pdfViewer'
 import { supabase } from './supabase'
 
 // The home server publishes its public URL in app_settings.file_server_url when it starts.
@@ -65,22 +66,11 @@ export async function fetchPdfUrl(filePath: string): Promise<string> {
 }
 
 /**
- * Downloads a PDF with the user's token and opens it in a new tab.
- * `filePath` is a file-server route such as `/files/exam/12/subject`.
- * The tab is opened synchronously (before awaiting) so popup blockers allow it.
+ * Opens a PDF in the in-app viewer (zoomable, with a Retour button).
+ * `filePath` is a file-server route such as `/files/exam/12/subject`. Errors show inside the viewer.
  */
-export async function openPdf(filePath: string, page?: number): Promise<void> {
-  const tab = window.open('', '_blank')
-  try {
-    const url = await fetchPdfUrl(filePath)
-    const target = page ? `${url}#page=${page}` : url
-    if (tab) tab.location.href = target
-    else window.location.href = target
-    setTimeout(() => URL.revokeObjectURL(url), 60_000)
-  } catch (e) {
-    tab?.close()
-    throw e
-  }
+export async function openPdf(filePath: string, page?: number, title?: string): Promise<void> {
+  showPdf({ path: filePath, page, title })
 }
 
 export interface UploadParams {

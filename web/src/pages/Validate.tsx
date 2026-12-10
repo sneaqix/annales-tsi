@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { MathText } from '../components/MathText'
-import { PdfPages } from '../components/PdfPages'
 import { fetchPdfUrl } from '../lib/fileServer'
+import { showPdf } from '../lib/pdfViewer'
 import { supabase } from '../lib/supabase'
 import { SOURCE_LABELS, type Chapter, type Exam, type Exercise, type Solution } from '../lib/types'
 
@@ -45,30 +45,6 @@ function PdfPane({ url, error, page }: { url: string | null; error: string | nul
   if (!url) return <div className="pdf-pane"><p className="status">Chargement du PDF…</p></div>
   // Changing the key reloads the viewer at the requested page.
   return <div className="pdf-pane"><iframe key={page} title="Sujet original" src={`${url}#page=${page}`} /></div>
-}
-
-/** Phone view: the requested pages drawn full screen, over the editor. */
-function PdfSheet({ url, error, range, onClose }: {
-  url: string | null; error: string | null; range: PageRange; onClose: () => void
-}) {
-  useEffect(() => {
-    const prev = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    return () => { document.body.style.overflow = prev }
-  }, [])
-  return (
-    <div className="pdf-sheet" role="dialog" aria-label="Sujet original">
-      <header>
-        <strong>Sujet · p. {range.from === range.to ? range.from : `${range.from}-${range.to}`}</strong>
-        <button type="button" className="ghost small" onClick={onClose}>Fermer</button>
-      </header>
-      <div className="pdf-sheet-body">
-        {error ? <p className="status error">{error}</p>
-          : !url ? <p className="status">Chargement du PDF…</p>
-          : <PdfPages url={url} from={range.from} to={range.to} />}
-      </div>
-    </div>
-  )
 }
 
 interface PageRange { from: number; to: number }
@@ -256,12 +232,13 @@ export function Validate() {
         <div className="validate-list">
           {!exercises.length && <p className="status">Aucun exercice : lance l’extraction depuis la page Admin.</p>}
           {exercises.map((ex) => (
-            <ExerciseEditor key={ex.id} ex={ex} chapters={chapters} onShowPage={setRange} onSaved={reload}
+            <ExerciseEditor key={ex.id} ex={ex} chapters={chapters} onShowPage={(r) => narrow
+              ? showPdf({ ...(pdf.url ? { url: pdf.url } : { path: `/files/exam/${exam.id}/subject` }), title: 'Sujet', ...r })
+              : setRange(r)} onSaved={reload}
               solutions={solutions.filter((s) => s.exercise_id === ex.id)} />
           ))}
         </div>
       </div>
-      {narrow && range && <PdfSheet url={pdf.url} error={pdf.error} range={range} onClose={() => setRange(null)} />}
     </div>
   )
 }
