@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
+import { useEntryState } from '../lib/scrollMemory'
 import { MathText } from '../components/MathText'
 import { useAuth } from '../lib/auth'
 import { previewText, searchExercises, STATUS_LABELS, type SearchFilters, type SearchHit, type SemanticState } from '../lib/search'
@@ -85,9 +86,14 @@ export function Search() {
   const [chapters, setChapters] = useState<Chapter[]>([])
   const [years, setYears] = useState<number[]>([])
   const [notions, setNotions] = useState<string[]>([])
-  const [hits, setHits] = useState<SearchHit[]>([])
-  const [total, setTotal] = useState(0)
-  const [semantic, setSemantic] = useState<SemanticState>('off')
+  // Results are kept for this history entry, so Retour from an exercise shows the same list
+  // (with every « Plus de résultats » page) and lands at the same place.
+  const [saved, setSaved] = useEntryState<{ key: string; hits: SearchHit[]; total: number; semantic: SemanticState } | null>('results', null)
+  const filtersKey = JSON.stringify(filters)
+  const fresh = saved?.key === filtersKey ? saved : null
+  const [hits, setHits] = useState<SearchHit[]>(fresh?.hits ?? [])
+  const [total, setTotal] = useState(fresh?.total ?? 0)
+  const [semantic, setSemantic] = useState<SemanticState>(fresh?.semantic ?? 'off')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -110,10 +116,18 @@ export function Search() {
 
   useEffect(() => {
     setDraft(filters)
+    if (saved?.key === filtersKey) {   // restored by Retour
+      setHits(saved.hits); setTotal(saved.total); setSemantic(saved.semantic); setLoading(false)
+      return
+    }
     let alive = true
     setLoading(true); setError(null)
     searchExercises(filters)
-      .then((r) => { if (alive) { setHits(r.hits); setTotal(r.total); setSemantic(r.semantic) } })
+      .then((r) => {
+        if (!alive) return
+        setHits(r.hits); setTotal(r.total); setSemantic(r.semantic)
+        setSaved({ key: filtersKey, hits: r.hits, total: r.total, semantic: r.semantic })
+      })
       .catch((e) => alive && setError(e.message))
       .finally(() => alive && setLoading(false))
     return () => { alive = false }
@@ -126,7 +140,9 @@ export function Search() {
     setLoading(true)
     try {
       const r = await searchExercises(filters, hits.length)
-      setHits([...hits, ...r.hits])
+      const all = [...hits, ...r.hits]
+      setHits(all)
+      setSaved({ key: filtersKey, hits: all, total, semantic })
     } catch (e) { setError((e as Error).message) } finally { setLoading(false) }
   }
   const subjectChapters = chapters.filter((c) => !draft.subject || c.subject_code === draft.subject)

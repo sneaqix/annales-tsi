@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { useEntryState } from '../lib/scrollMemory'
 import { Link } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import type { Bank } from '../lib/types'
@@ -20,7 +21,7 @@ function cellClass(r: Row) {
 export function Coverage() {
   const [rows, setRows] = useState<Row[]>([])
   const [banks, setBanks] = useState<Bank[]>([])
-  const [subject, setSubject] = useState<string>('')
+  const [subject, setSubject] = useEntryState<string>('subject', '')
   const [subjects, setSubjects] = useState<{ code: string; label: string }[]>([])
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
