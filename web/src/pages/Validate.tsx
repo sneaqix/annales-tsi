@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { MathText } from '../components/MathText'
+import { PdfPages } from '../components/PdfPages'
 import { fetchPdfUrl } from '../lib/fileServer'
 import { supabase } from '../lib/supabase'
 import { SOURCE_LABELS, type Chapter, type Exam, type Exercise, type Solution } from '../lib/types'
@@ -10,20 +11,72 @@ import { SOURCE_LABELS, type Chapter, type Exam, type Exercise, type Solution } 
 
 const CHECK_MARK = /<!--\s*à vérifier\s*-->/g
 
-function PdfPane({ examId, page }: { examId: number; page: number }) {
+/** Downloads the subject PDF once for the whole page. */
+function useExamPdf(examId: number | undefined) {
   const [url, setUrl] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
+    if (!examId) return
     let revoke: string | null = null
+    let alive = true
     fetchPdfUrl(`/files/exam/${examId}/subject`)
-      .then((u) => { revoke = u; setUrl(u) })
-      .catch((e) => setError(e.message))
-    return () => { if (revoke) URL.revokeObjectURL(revoke) }
+      .then((u) => { revoke = u; if (alive) setUrl(u) })
+      .catch((e) => alive && setError(e.message))
+    return () => { alive = false; if (revoke) URL.revokeObjectURL(revoke) }
   }, [examId])
+  return { url, error }
+}
+
+// Same breakpoint as the CSS: below it the PDF pane no longer sits beside the exercises.
+const NARROW = '(max-width: 1000px)'
+function useNarrow() {
+  const [narrow, setNarrow] = useState(() => window.matchMedia(NARROW).matches)
+  useEffect(() => {
+    const mq = window.matchMedia(NARROW)
+    const on = () => setNarrow(mq.matches)
+    mq.addEventListener('change', on)
+    return () => mq.removeEventListener('change', on)
+  }, [])
+  return narrow
+}
+
+function PdfPane({ url, error, page }: { url: string | null; error: string | null; page: number }) {
   if (error) return <div className="pdf-pane"><p className="status error">{error}</p></div>
   if (!url) return <div className="pdf-pane"><p className="status">Chargement du PDF…</p></div>
   // Changing the key reloads the viewer at the requested page.
   return <div className="pdf-pane"><iframe key={page} title="Sujet original" src={`${url}#page=${page}`} /></div>
+}
+
+/** Phone view: the requested pages drawn full screen, over the editor. */
+function PdfSheet({ url, error, range, onClose }: {
+  url: string | null; error: string | null; range: PageRange; onClose: () => void
+}) {
+  useEffect(() => {
+    const prev = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => { document.body.style.overflow = prev }
+  }, [])
+  return (
+    <div className="pdf-sheet" role="dialog" aria-label="Sujet original">
+      <header>
+        <strong>Sujet · p. {range.from === range.to ? range.from : `${range.from}-${range.to}`}</strong>
+        <button type="button" className="ghost small" onClick={onClose}>Fermer</button>
+      </header>
+      <div className="pdf-sheet-body">
+        {error ? <p className="status error">{error}</p>
+          : !url ? <p className="status">Chargement du PDF…</p>
+          : <PdfPages url={url} from={range.from} to={range.to} />}
+      </div>
+    </div>
+  )
+}
+
+interface PageRange { from: number; to: number }
+
+function parseRange(text: string | null | undefined): PageRange {
+  const [a, b] = (text || '').split('-').map((x) => parseInt(x, 10))
+  const from = a > 0 ? a : 1
+  return { from, to: b >= from ? b : from }
 }
 
 function SolutionEditor({ solution, onSaved }: { solution: Solution; onSaved: () => void }) {
@@ -59,14 +112,13 @@ function SolutionEditor({ solution, onSaved }: { solution: Solution; onSaved: ()
 }
 
 function ExerciseEditor({ ex, chapters, solutions, onShowPage, onSaved }: {
-  ex: Exercise; chapters: Chapter[]; solutions: Solution[]; onShowPage: (p: number) => void; onSaved: () => void
+  ex: Exercise; chapters: Chapter[]; solutions: Solution[]; onShowPage: (r: PageRange) => void; onSaved: () => void
 }) {
   const [draft, setDraft] = useState(ex)
   const [notions, setNotions] = useState(ex.notions.join(', '))
   const [status, setStatus] = useState<{ text: string; error?: boolean } | null>(null)
   useEffect(() => { setDraft(ex); setNotions(ex.notions.join(', ')) }, [ex])
   const checks = (draft.statement_latex.match(CHECK_MARK) || []).length
-  const firstPage = Number((draft.page_range || '').split('-')[0]) || 1
   const dirty = JSON.stringify({ ...draft, notions: notions.split(',').map((n) => n.trim().toLowerCase()).filter(Boolean) })
     !== JSON.stringify(ex)
 
@@ -102,7 +154,7 @@ function ExerciseEditor({ ex, chapters, solutions, onShowPage, onSaved }: {
         <h3>Exercice {ex.number}</h3>
         <span className={'tag ' + (ex.status === 'validated' ? 'ok' : 'missing')}>{ex.status === 'validated' ? 'validé' : 'brouillon'}</span>
         {checks > 0 && <span className="tag warn">{checks} à vérifier</span>}
-        <button type="button" className="ghost small" onClick={() => onShowPage(firstPage)}>Voir p. {draft.page_range || '?'}</button>
+        <button type="button" className="ghost small" onClick={() => onShowPage(parseRange(draft.page_range))}>Voir p. {draft.page_range || '?'}</button>
       </header>
       <div className="grid3">
         <div className="span2">
@@ -160,7 +212,9 @@ export function Validate() {
   const [exercises, setExercises] = useState<Exercise[]>([])
   const [solutions, setSolutions] = useState<Solution[]>([])
   const [chapters, setChapters] = useState<Chapter[]>([])
-  const [page, setPage] = useState(1)
+  const [range, setRange] = useState<PageRange | null>(null)
+  const pdf = useExamPdf(exam?.id)
+  const narrow = useNarrow()
   const [error, setError] = useState<string | null>(null)
 
   const reload = useCallback(async () => {
@@ -198,15 +252,16 @@ export function Validate() {
         {drafts.length > 0 && <button type="button" className="ghost small" onClick={validateAll}>Tout valider</button>}
       </header>
       <div className="validate-grid">
-        <PdfPane examId={exam.id} page={page} />
+        {!narrow && <PdfPane url={pdf.url} error={pdf.error} page={range?.from ?? 1} />}
         <div className="validate-list">
           {!exercises.length && <p className="status">Aucun exercice : lance l’extraction depuis la page Admin.</p>}
           {exercises.map((ex) => (
-            <ExerciseEditor key={ex.id} ex={ex} chapters={chapters} onShowPage={setPage} onSaved={reload}
+            <ExerciseEditor key={ex.id} ex={ex} chapters={chapters} onShowPage={setRange} onSaved={reload}
               solutions={solutions.filter((s) => s.exercise_id === ex.id)} />
           ))}
         </div>
       </div>
+      {narrow && range && <PdfSheet url={pdf.url} error={pdf.error} range={range} onClose={() => setRange(null)} />}
     </div>
   )
 }
