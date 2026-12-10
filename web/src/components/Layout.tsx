@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { NavLink, Outlet } from 'react-router-dom'
 import { useAuth } from '../lib/auth'
+import { PdfViewer } from './PdfViewer'
 
 // Small line icons for the navigation (shown in the bottom tab bar on phones).
 const ICONS: Record<string, ReactNode> = {
@@ -35,6 +36,7 @@ export function Layout() {
       <main className="view">
         <Outlet />
       </main>
+      <PdfViewer />
     </div>
   )
 }
