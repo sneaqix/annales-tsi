@@ -229,7 +229,7 @@ function ExtractionPanel({ exams, exStats, jobs, onChange }: { exams: Exam[]; ex
                     <details className="notes"><summary>Remarques de Claude</summary><p>{r.notes}</p></details>
                   )}
                 </div>
-                {j.status === 'done' && r.exam_id ? <Link className="button ghost small" to={`/admin/valider/${r.exam_id}`}>Valider</Link> : null}
+                {j.status === 'done' && r.exam_id ? <ValidateLink examId={Number(r.exam_id)} stats={exStats[Number(r.exam_id)]} /> : null}
               </li>
             )
           })}
@@ -237,6 +237,14 @@ function ExtractionPanel({ exams, exStats, jobs, onChange }: { exams: Exam[]; ex
       )}
     </section>
   )
+}
+
+// Job history entry: only offer « Valider » while some exercises of that exam are still drafts.
+function ValidateLink({ examId, stats }: { examId: number; stats?: { total: number; validated: number } }) {
+  const to = `/admin/valider/${examId}`
+  if (!stats?.total) return <Link className="button ghost small" to={to}>Voir</Link>
+  if (stats.validated === stats.total) return <Link className="tag link ok" to={to}>validé ✓</Link>
+  return <Link className="button ghost small" to={to}>Valider {stats.total - stats.validated}/{stats.total}</Link>
 }
 
 function ImportForm({ banks, exams, onDone, pcOnline }: { banks: Bank[]; exams: Exam[]; onDone: () => void; pcOnline: boolean }) {
