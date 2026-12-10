@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useParams } from 'react-router-dom'
 import { MathText } from '../components/MathText'
 import { useAuth } from '../lib/auth'
 import { openPdf, useFileServerState, OFFLINE_MESSAGE } from '../lib/fileServer'
@@ -199,7 +199,6 @@ export function ExercisePage() {
   const [error, setError] = useState<string | null>(null)
   const pc = useFileServerState()
   const workerOnline = useWorkerOnline()
-  const navigate = useNavigate()
 
   useEffect(() => {
     (async () => {
@@ -219,7 +218,6 @@ export function ExercisePage() {
   const page = Number((ex.page_range || '').split('-')[0]) || undefined
   return (
     <article className="exercise">
-      <button type="button" className="ghost small back" onClick={() => navigate(-1)}>← Retour</button>
       <header className="panel">
         <h2>{ex.title || `Exercice ${ex.number}`}</h2>
         <p className="legend">

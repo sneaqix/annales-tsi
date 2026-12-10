@@ -55,6 +55,8 @@ header.top::before {
   border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
 }
 .brand { color: inherit; text-decoration: none; }
+.back-btn { flex: none; white-space: nowrap; }
+@media (min-width: 641px) { header.top .back-btn { margin-right: -4px; } header.top .brand { margin-right: auto; } }
 h1 { font: 800 1.75rem/1.1 var(--font-display); margin: 0; letter-spacing: -0.01em; }
 h1 .hl { background: linear-gradient(transparent 55%, var(--mark) 55%); padding: 0 2px; }
 h2 { font: 700 1.25rem/1.25 var(--font-display); margin: 0; text-wrap: balance; letter-spacing: -0.005em; }
@@ -74,9 +76,10 @@ h3 { font: 600 1.02rem/1.3 var(--font-display); margin: 0; }
 /* Phones: the navigation becomes a tab bar at the bottom of the screen, within thumb reach. */
 @media (max-width: 640px) {
   .app { padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
-  header.top { position: static; justify-content: center; }
-  header.top::before { display: none; }
-  h1 { font-size: 1.5rem; }
+  /* Stays on top while scrolling, so ← Retour is always within reach. */
+  header.top { justify-content: center; min-height: 40px; padding-top: calc(8px + env(safe-area-inset-top, 0px)); padding-bottom: 8px; }
+  header.top .back-btn { position: absolute; left: 12px; bottom: 8px; }
+  h1 { font-size: 1.35rem; }
   .nav {
     position: fixed; z-index: 30; left: 0; right: 0; bottom: 0; flex-wrap: nowrap; gap: 0;
     padding: 6px max(6px, env(safe-area-inset-right, 0px)) calc(6px + env(safe-area-inset-bottom, 0px)) max(6px, env(safe-area-inset-left, 0px));

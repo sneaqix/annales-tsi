@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
-import { NavLink, Outlet } from 'react-router-dom'
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../lib/auth'
+import { useScrollMemory } from '../lib/scrollMemory'
 import { PdfViewer } from './PdfViewer'
 
 // Small line icons for the navigation (shown in the bottom tab bar on phones).
@@ -21,9 +22,15 @@ function Icon({ name }: { name: string }) {
 
 export function Layout() {
   const { profile } = useAuth()
+  const location = useLocation()
+  const navigate = useNavigate()
+  useScrollMemory()
+  // Opened straight from a link (no earlier page in the app): Retour goes to the home page.
+  const back = () => (location.key === 'default' ? navigate('/') : navigate(-1))
   return (
     <div className="app">
       <header className="top">
+        {location.pathname !== '/' && <button type="button" className="ghost small back-btn" onClick={back}>← Retour</button>}
         <NavLink to="/" className="brand"><h1>Annales <span className="hl">TSI</span></h1></NavLink>
         <nav className="nav" aria-label="Navigation principale">
           <NavLink to="/" end><Icon name="home" /><span>Accueil</span></NavLink>
