@@ -313,8 +313,16 @@ table.coverage { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
 .solution-edit summary { cursor: pointer; display: flex; gap: 8px; align-items: center; font-weight: 600; }
 @media (max-width: 1000px) {
   .validate-grid { grid-template-columns: 1fr; }
-  .pdf-pane { position: static; height: 70vh; }
 }
+/* Phone PDF viewer: pages drawn by pdf.js, full screen above the tab bar. */
+.pdf-sheet { position: fixed; inset: 0; z-index: 100; display: flex; flex-direction: column; background: var(--paper); }
+.pdf-sheet > header {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: calc(env(safe-area-inset-top) + 10px) 16px 10px; border-bottom: 1px solid var(--line); background: var(--card);
+}
+.pdf-sheet-body { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 12px 12px calc(env(safe-area-inset-bottom) + 24px); }
+.pdf-pages canvas { display: block; width: 100%; height: auto; background: #fff; border-radius: 6px; }
+.pdf-pages .legend { margin: 12px 0 6px; }
 
 /* ---------- Search ---------- */
 .search-bar { display: flex; gap: 8px; }
