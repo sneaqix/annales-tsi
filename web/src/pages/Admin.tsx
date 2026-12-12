@@ -42,6 +42,19 @@ const openWindow = (night: Window): Window => {
 
 const IMPORT_SOURCES = ['ups', 'upsti', 'prof', 'cahier_de_prepa', 'doc_solus', 'me', 'other'] as const
 
+// Supabase returns at most 1000 rows per request: read the exercises page by page so the
+// per-exam counts stay right once the base grows past that.
+async function fetchAllExerciseStatuses() {
+  const page = 1000
+  const rows: { exam_id: number; status: string }[] = []
+  for (let from = 0; ; from += page) {
+    const r = await supabase.from('exercises').select('exam_id, status').order('id').range(from, from + page - 1)
+    if (r.error) return { data: null, error: r.error }
+    rows.push(...(r.data as typeof rows))
+    if (r.data.length < page) return { data: rows, error: null }
+  }
+}
+
 function useAdminData() {
   const [banks, setBanks] = useState<Bank[]>([])
   const [exams, setExams] = useState<Exam[]>([])
@@ -54,7 +67,7 @@ function useAdminData() {
       supabase.from('banks').select('*').order('code'),
       supabase.from('exams').select('*').order('year', { ascending: false }).order('epreuve_key'),
       supabase.from('documents').select('*').order('created_at', { ascending: false }),
-      supabase.from('exercises').select('exam_id, status'),
+      fetchAllExerciseStatuses(),
       supabase.from('jobs').select('*').eq('type', 'extract').order('id', { ascending: false }).limit(200),
     ])
     const err = b.error || e.error || d.error || x.error || j.error
@@ -313,6 +326,7 @@ function ExtractionPanel({ exams, exStats, jobs, onChange }: { exams: Exam[]; ex
           {!figuresReady && hb && <span className="legend">Le PC n’a pas encore la mise à jour des schémas (worker v{hb.version ?? '?'}, il faut la v{FIGURES_WORKER_VERSION}).</span>}
         </div>
       )}
+      {recent.length > 0 && <p className="legend">Les {recent.length} dernières extractions. Tous les sujets à valider sont dans « À valider » plus bas.</p>}
       {recent.length > 0 && (
         <ul className="job-list">
           {recent.map((j) => {
@@ -339,6 +353,26 @@ function ExtractionPanel({ exams, exStats, jobs, onChange }: { exams: Exam[]; ex
         </ul>
       )}
     </section>
+  )
+}
+
+// Every exam that still has draft exercises, whatever the age of its extraction job.
+function ToValidate({ exams, exStats }: { exams: Exam[]; exStats: ExStats }) {
+  const todo = exams.filter((e) => { const s = exStats[e.id]; return s && s.validated < s.total })
+  if (!todo.length) return null
+  const drafts = todo.reduce((n, e) => n + exStats[e.id].total - exStats[e.id].validated, 0)
+  return (
+    <details className="panel fold">
+      <summary><h2>À valider ({todo.length} sujets · {drafts} exercices)</h2></summary>
+      <ul className="job-list">
+        {todo.map((e) => (
+          <li key={e.id}>
+            <div><strong>{e.bank_code === 'ccinp' ? 'CCINP' : 'Centrale'} {e.year} · {e.epreuve_label}</strong></div>
+            <ValidateLink examId={e.id} stats={exStats[e.id]} />
+          </li>
+        ))}
+      </ul>
+    </details>
   )
 }
 
@@ -509,6 +543,7 @@ export function Admin() {
       </section>
       {error && <p className="status error">{error}</p>}
       <ExtractionPanel exams={exams} exStats={exStats} jobs={jobs} onChange={reload} />
+      <ToValidate exams={exams} exStats={exStats} />
       <ImportForm banks={banks} exams={exams} onDone={reload} pcOnline={pcOnline} />
       <OldPapersImport banks={banks} exams={exams} pcOnline={pcOnline} onDone={reload} />
       <DocumentList exams={exams} docs={docs} pcOnline={pcOnline} jobs={jobs} onChange={reload} />
