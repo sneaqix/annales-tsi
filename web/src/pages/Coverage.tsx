@@ -3,6 +3,7 @@ import { useEntryState } from '../lib/scrollMemory'
 import { Link } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import type { Bank } from '../lib/types'
+import { cellLabel, epreuveColumns } from '../lib/epreuveColumns'
 
 // Coverage table, paper x year: what is available and what is missing (subjects, exercises, solutions).
 
@@ -58,7 +59,7 @@ export function Coverage() {
       {banks.map((bank) => {
         const bl = list.filter((r) => r.bank_code === bank.code)
         if (!bl.length) return null
-        const keys = [...new Set(bl.map((r) => r.epreuve_key))].sort()
+        const { columns, find } = epreuveColumns(bl)
         const years = [...new Set(bl.map((r) => r.year))].sort((a, b) => b - a)
         return (
           <section className="panel" key={bank.code}>
@@ -66,17 +67,19 @@ export function Coverage() {
             <p className="legend">Sujets utilisés par : {bank.default_used_by.join(', ')}</p>
             <div className="table-wrap">
               <table className="coverage cov">
-                <thead><tr><th>Année</th>{keys.map((k) => <th key={k}>{bl.find((r) => r.epreuve_key === k)?.epreuve_label}</th>)}</tr></thead>
+                <thead><tr><th>Année</th>{columns.map((c) => <th key={c.id}>{c.label}</th>)}</tr></thead>
                 <tbody>
                   {years.map((y) => (
                     <tr key={y}>
                       <th>{y}</th>
-                      {keys.map((k) => {
-                        const r = bl.find((x) => x.year === y && x.epreuve_key === k)
-                        if (!r) return <td key={k} className="cov-none">—</td>
+                      {columns.map((c) => {
+                        const r = find(y, c.id)
+                        if (!r) return <td key={c.id} className="cov-none">—</td>
+                        const name = cellLabel(r, c)
                         return (
-                          <td key={k} className={cellClass(r)}>
+                          <td key={c.id} className={cellClass(r)}>
                             <Link to={`/epreuve/${r.exam_id}`}>
+                              {name && <small className="cov-name">{name}<br /></small>}
                               {!r.has_subject ? 'sujet manquant'
                                 : !r.exercises ? 'à découper'
                                 : `${r.exercises_with_solution}/${r.exercises} corrigés`}

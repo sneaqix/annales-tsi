@@ -286,6 +286,8 @@ table.coverage { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
 
 .tag.warn { color: var(--hard); border-color: var(--hard); }
 .tag.link { text-decoration: none; cursor: pointer; }
+.tag.name { flex-basis: 100%; width: fit-content; border: none; padding-left: 0; color: var(--ink); font-weight: 600; }
+.cov-name { font-weight: 600; opacity: 0.85; }
 .ok-text { color: var(--good); }
 .error-text { color: var(--again); }
 .legend.error { color: var(--again); }
