@@ -49,6 +49,10 @@ cd web && npm install && npm run dev   # http://localhost:5173/annales-tsi/
   see `tailscale funnel status`. The service publishes it in `app_settings.file_server_url`.
 - Collect papers: `python3 scripts/collect/collect_official.py --dry-run`, then without `--dry-run`
   (`--years 2018-2026 --subjects maths,physique-chimie` by default). Safe to run again.
+- Older papers (CCINP before 2014, Centrale before 2018, no official page): `python3 scripts/collect/collect_wikiprepa.py --dry-run`,
+  then without `--dry-run` (`--years 2000-2017` by default). Maths and physique/chimie papers from wikiprepa.fr,
+  source kept in `exams.source_url` and `exams.notes`; papers that already have a PDF are left alone.
+  Queues a night extraction for every collected paper without exercises (`--no-queue` to skip).
 - Upload: `POST /upload/document` (admin page); shared documents need the admin, private ones go
   to `private/<user id>/` and are visible to their owner only.
 - Worker: `systemctl --user status annales-worker`, logs `journalctl --user -u annales-worker -f`.
