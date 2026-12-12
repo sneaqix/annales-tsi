@@ -61,6 +61,8 @@ cd web && npm install && npm run dev   # http://localhost:5173/annales-tsi/
   "Extraire" button queues a job with `{"now": true}`, which skips the window. "Extraire tout de suite N sujets"
   (worker v6) sets `app_settings.extract_now = {"remaining": N}`: the worker then takes the next N queued
   extraction jobs at once, whatever the hour, and counts the request down (papers not queued yet get a `{"now": true}` job).
+  With an older worker, the admin page instead opens the night window from the current hour (saved in
+  `app_settings.extract_boost`) and puts it back once N papers have been taken, while the page is open.
   Claude runs with: read only inside its temp folder, write only in `out/`, no shell, no web, no MCP,
   no project settings, and an environment without the secrets. Failed working folders are kept in
   `~/.cache/annales-worker/failed/<job id>`.

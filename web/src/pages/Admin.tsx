@@ -25,6 +25,13 @@ const FIGURES_WORKER_VERSION = 4
 // First worker version that reads app_settings.extract_now (papers to extract right away).
 const NOW_WORKER_VERSION = 6
 
+type Window = { start_hour: number; end_hour: number; per_night: number; timezone?: string }
+// Older workers (before v6) only follow the night window. To extract N queued papers right away for
+// them, the window is opened from the current hour, and put back once N papers have been taken.
+type Boost = { window: Window; target: number; since: string }
+
+const hourIn = (tz: string) => Number(new Intl.DateTimeFormat('fr-FR', { timeZone: tz, hour: 'numeric', hourCycle: 'h23' }).format(new Date()))
+
 const IMPORT_SOURCES = ['ups', 'upsti', 'prof', 'cahier_de_prepa', 'doc_solus', 'me', 'other'] as const
 
 function useAdminData() {
@@ -142,14 +149,17 @@ function ExtractState({ exam, stats, job, onChange }: { exam: Exam; stats?: { to
 function ExtractionPanel({ exams, exStats, jobs, onChange }: { exams: Exam[]; exStats: ExStats; jobs: Job[]; onChange: () => void }) {
   const [hb, setHb] = useState<{ at: string; model: string; busy: boolean; paused_until: string | null; version?: string } | null>(null)
   const [withPlaceholders, setWithPlaceholders] = useState<Set<number>>(new Set())
-  const [win, setWin] = useState<{ start_hour: number; end_hour: number; per_night: number } | null>(null)
+  const [win, setWin] = useState<Window | null>(null)
+  const [boost, setBoost] = useState<Boost | null>(null)
   const [msg, setMsg] = useState<string | null>(null)
   const [nowLeft, setNowLeft] = useState(0)
   const [nowCount, setNowCount] = useState('3')
   const [nowBusy, setNowBusy] = useState(false)
   useEffect(() => {
-    supabase.from('app_settings').select('key, value').in('key', ['worker_heartbeat', 'extract_window', 'extract_now']).then(({ data }) => {
+    supabase.from('app_settings').select('key, value').in('key', ['worker_heartbeat', 'extract_window', 'extract_now', 'extract_boost']).then(({ data }) => {
+      setBoost(null)
       for (const r of data ?? []) {
+        if (r.key === 'extract_boost' && r.value?.window) setBoost(r.value)
         if (r.key === 'worker_heartbeat') setHb(r.value)
         if (r.key === 'extract_window') setWin(r.value)
         if (r.key === 'extract_now') setNowLeft(Math.max(0, Number(r.value?.remaining) || 0))
@@ -174,7 +184,24 @@ function ExtractionPanel({ exams, exStats, jobs, onChange }: { exams: Exam[]; ex
   // then papers not queued yet (a {"now": true} job, any worker version).
   const nowReady = Number(hb?.version ?? 0) >= NOW_WORKER_VERSION
   const nightQueued = jobs.filter((j) => j.status === 'queued' && !j.payload.now).length
-  const nowAvailable = (nowReady ? Math.max(0, nightQueued - nowLeft) : 0) + pending.length
+  // Papers taken by the worker since the window was opened for an older worker.
+  const boostTaken = boost ? jobs.filter((j) => j.type === 'extract' && !j.payload.now && j.status !== 'queued' && Date.parse(j.updated_at) >= Date.parse(boost.since)).length : 0
+  const boostLeft = boost ? Math.max(0, boost.target - boostTaken) : 0
+  const nowAvailable = Math.max(0, nightQueued - (nowReady ? nowLeft : boostLeft)) + pending.length
+  const shownWin = boost?.window ?? win
+
+  // Put the night window back once the worker has taken the papers asked for (or on cancel). The
+  // N-th paper is claimed before it is extracted, so the worker stops right after it.
+  async function endBoost() {
+    if (!boost) return
+    await supabase.from('app_settings').upsert({ key: 'extract_window', value: boost.window })
+    await supabase.from('app_settings').delete().eq('key', 'extract_boost')
+    setBoost(null)
+  }
+  useEffect(() => {
+    if (boost && jobs.length && (boostLeft === 0 || nightQueued === 0)) endBoost().then(onChange)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [boost, boostLeft, nightQueued, jobs.length])
   const recent = jobs.filter((j) => j.status !== 'queued').slice(0, 12)
   const label = (j: Job) => {
     const e = exams.find((x) => x.id === Number(j.payload.exam_id ?? j.result?.exam_id))
@@ -198,12 +225,20 @@ function ExtractionPanel({ exams, exStats, jobs, onChange }: { exams: Exam[]; ex
     setNowBusy(true)
     let left = n
     // 1. Night jobs already queued: the worker takes them now, oldest first.
-    const fromQueue = nowReady ? Math.min(left, Math.max(0, nightQueued - nowLeft)) : 0
-    if (fromQueue) {
+    const fromQueue = Math.min(left, Math.max(0, nightQueued - (nowReady ? nowLeft : boostLeft)))
+    if (fromQueue && nowReady) {
       const { error } = await supabase.from('app_settings').upsert({ key: 'extract_now', value: { remaining: nowLeft + fromQueue, at: new Date().toISOString() } })
       if (error) { alert(error.message); setNowBusy(false); return }
-      left -= fromQueue
+    } else if (fromQueue && win) {
+      // Older worker: open the night window from this hour until its usual end.
+      const night = boost?.window ?? win
+      const value: Boost = boost ? { ...boost, target: boost.target + fromQueue } : { window: night, target: fromQueue, since: new Date().toISOString() }
+      const h = hourIn(night.timezone ?? 'Europe/Paris')
+      const b = await supabase.from('app_settings').upsert({ key: 'extract_boost', value })
+      const w = b.error ? b : await supabase.from('app_settings').upsert({ key: 'extract_window', value: { ...night, start_hour: h, end_hour: h === night.end_hour ? (h + 1) % 24 : night.end_hour } })
+      if (w.error) { alert(w.error.message); setNowBusy(false); return }
     }
+    left -= fromQueue
     // 2. Papers not queued yet: queued with {"now": true}.
     let added = 0
     for (const e of pending.slice(0, left)) if (!(await queueExtract({ exam_id: e.id, now: true }))) added++
@@ -213,6 +248,7 @@ function ExtractionPanel({ exams, exStats, jobs, onChange }: { exams: Exam[]; ex
   }
 
   async function cancelNow() {
+    if (boost) await endBoost()
     const { error } = await supabase.from('app_settings').upsert({ key: 'extract_now', value: { remaining: 0, at: new Date().toISOString() } })
     if (error) alert(error.message)
     onChange()
@@ -233,7 +269,7 @@ function ExtractionPanel({ exams, exStats, jobs, onChange }: { exams: Exam[]; ex
         Worker : {alive ? <strong className="ok-text">en ligne</strong> : <strong className="error-text">hors ligne</strong>}
         {hb && <> · modèle {hb.model}{hb.busy ? ' · au travail' : ''}{hb.paused_until ? ` · en pause (limite d’abonnement) jusqu’à ${new Date(hb.paused_until).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}` : ''}</>}
       </p>
-      {win && <p className="legend">La nuit de {win.start_hour} h à {win.end_hour} h, {win.per_night} sujets au plus. Le bouton « Extraire » d’un sujet passe tout de suite.</p>}
+      {shownWin && <p className="legend">La nuit de {shownWin.start_hour} h à {shownWin.end_hour} h, {shownWin.per_night} sujets au plus. Le bouton « Extraire » d’un sujet passe tout de suite.</p>}
       <div className="row-actions">
         <button type="button" className="primary small" disabled={!pending.length} onClick={queueAll}>
           Mettre en file les sujets non extraits ({pending.length})
@@ -250,12 +286,9 @@ function ExtractionPanel({ exams, exStats, jobs, onChange }: { exams: Exam[]; ex
         </button>
         <span className="legend">
           {nowAvailable ? `${nowAvailable} disponible(s)` : 'aucun sujet en attente'}
-          {nowLeft > 0 && <> · {nowLeft} en cours d’envoi au PC · <button type="button" className="link-button" onClick={cancelNow}>annuler</button></>}
+          {(nowReady ? nowLeft : boostLeft) > 0 && <> · {nowReady ? nowLeft : boostLeft} en attente du PC{!nowReady && ' (garde cette page ouverte jusqu’à ce que le dernier démarre)'} · <button type="button" className="link-button" onClick={cancelNow}>annuler</button></>}
         </span>
       </div>
-      {!nowReady && hb && nightQueued > 0 && (
-        <p className="legend">Les {nightQueued} sujet(s) déjà en file pour la nuit ne peuvent pas encore passer tout de suite : le PC doit d’abord recevoir la mise à jour (worker v{hb.version ?? '?'}, il faut la v{NOW_WORKER_VERSION}). Les sujets pas encore en file, eux, marchent déjà.</p>
-      )}
       {(figurePending.length > 0 || !figuresReady) && (
         <div className="row-actions">
           <button type="button" className="ghost small" disabled={!figurePending.length || !figuresReady} onClick={queueFigures}>
