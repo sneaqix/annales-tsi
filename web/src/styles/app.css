@@ -201,6 +201,10 @@ textarea { font-family: var(--font-mono); font-size: 0.9rem; resize: vertical; l
 .years { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; align-items: start; }
 details.panel:not([open]) { gap: 0; }
 details.year { padding: 0; }
+details.fold summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 10px; }
+details.fold summary::-webkit-details-marker { display: none; }
+details.fold summary::before { content: '▸'; color: var(--accent); transition: transform 0.2s var(--ease); }
+details.fold[open] summary::before { transform: rotate(90deg); }
 details.year summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 10px; padding: 14px 18px; border-radius: inherit; }
 details.year summary::-webkit-details-marker { display: none; }
 details.year summary:hover { background: color-mix(in srgb, var(--accent-soft) 40%, transparent); }

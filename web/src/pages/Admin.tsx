@@ -466,8 +466,8 @@ function DocumentList({ exams, docs, pcOnline, jobs, onChange }: { exams: Exam[]
     return e ? `${e.bank_code === 'ccinp' ? 'CCINP' : 'Centrale'} ${e.year} · ${e.epreuve_label}` : '—'
   }
   return (
-    <section className="panel">
-      <h2>Documents rattachés ({docs.length})</h2>
+    <details className="panel fold">
+      <summary><h2>Documents rattachés ({docs.length})</h2></summary>
       <ul className="doc-list">
         {docs.map((d) => (
           <li key={d.id}>
@@ -489,7 +489,7 @@ function DocumentList({ exams, docs, pcOnline, jobs, onChange }: { exams: Exam[]
           </li>
         ))}
       </ul>
-    </section>
+    </details>
   )
 }
 
