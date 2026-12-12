@@ -135,7 +135,7 @@ button:disabled { opacity: 0.45; cursor: default; }
 .again:not(:disabled):hover { background: color-mix(in srgb, var(--again) 10%, transparent); }
 
 .form label { font-weight: 600; font-size: 0.95rem; margin-top: 2px; }
-input[type="text"], input[type="password"], input[type="search"], input[type="url"], select, textarea {
+input[type="text"], input[type="password"], input[type="search"], input[type="url"], input[type="number"], select, textarea {
   width: 100%; font: 400 1rem var(--font-body); color: var(--ink); background: var(--paper);
   border: 1px solid var(--line); border-radius: var(--r1, 8px); padding: 10px 12px; min-height: 44px;
   transition: border-color 0.15s, box-shadow 0.15s, background-color 0.15s;
@@ -290,6 +290,9 @@ table.coverage { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
 .error-text { color: var(--again); }
 .legend.error { color: var(--again); }
 .row-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.extract-now { margin-top: 10px; }
+.extract-now input[type="number"] { width: 4.5em; text-align: center; }
+.link-button { background: none; border: 0; padding: 0; font: inherit; color: var(--accent); text-decoration: underline; cursor: pointer; }
 .job-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .job-list li { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; padding: 8px 0; border-bottom: 1px solid var(--line); }
 .job-list li:last-child { border-bottom: 0; }

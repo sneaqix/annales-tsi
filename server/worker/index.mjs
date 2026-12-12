@@ -3,7 +3,9 @@
 // with Claude Code headless on the user's subscription.
 //
 // Extraction jobs run in the night window (app_settings.extract_window, Europe/Paris),
-// at most `per_night` per night, unless the job says {"now": true} (admin button).
+// at most `per_night` per night, unless the job says {"now": true} (admin button), or the
+// admin asked for N papers right away (app_settings.extract_now = {"remaining": N}): the next N
+// queued extraction jobs then run at once, whatever the hour.
 // When the subscription limit is reached, the job goes back to the queue and the worker
 // pauses until the limit resets.
 import fs from 'node:fs'
@@ -27,7 +29,7 @@ const db = createClient(`https://${required('SUPABASE_PROJECT_REF')}.supabase.co
 const HANDLERS = { extract: handleExtract, hint: handleHint, solution: handleSolution }
 // Users wait for these: they go first and run at any hour.
 const INTERACTIVE = ['hint', 'solution']
-const VERSION = '5' // 4: figures cropped from the PDF (figures_only jobs); 5: nightly quota counts finished jobs
+const VERSION = '6' // 4: figures cropped from the PDF (figures_only jobs); 5: nightly quota counts finished jobs; 6: app_settings.extract_now
 
 let busy = false
 let pausedUntil = 0
@@ -55,6 +57,17 @@ async function extractMode() {
   return { onlyNow: false, why: `nuit, ${count ?? 0}/${w.per_night}` }
 }
 
+/** Papers the admin asked to extract right away (app_settings.extract_now.remaining). */
+async function nowRequest() {
+  const { data } = await db.from('app_settings').select('value').eq('key', 'extract_now').maybeSingle()
+  return Math.max(0, Number(data?.value?.remaining) || 0)
+}
+
+async function setNowRequest(/** @type {number} */ remaining) {
+  const { error } = await db.from('app_settings').upsert({ key: 'extract_now', value: { remaining: Math.max(0, remaining), at: new Date().toISOString() } })
+  if (error) log.warn('extract_now:', error.message)
+}
+
 async function finish(/** @type {any} */ job, /** @type {{ status: string } & Record<string, unknown>} */ patch) {
   // A job going back to the queue is no longer claimed; a finished one keeps locked_at, which the
   // nightly quota counts.
@@ -74,6 +87,8 @@ async function runJob(/** @type {any} */ job) {
   } catch (e) {
     const err = /** @type {Error} */ (e)
     if (err instanceof UsageLimitError) {
+      // The paper was not extracted: give its place back to the admin's request.
+      if (job.boosted) await setNowRequest((await nowRequest()) + 1)
       const until = err.resetAt && err.resetAt.getTime() > Date.now() ? err.resetAt : new Date(Date.now() + 60 * 60_000)
       pausedUntil = until.getTime()
       await finish(job, { status: 'queued', tries: Math.max(0, job.tries - 1), run_after: until.toISOString(), error: `limite d’abonnement atteinte, reprise vers ${until.toISOString()}` })
@@ -98,7 +113,17 @@ async function tick() {
       let { data, error } = await db.rpc('claim_job', { p_types: INTERACTIVE, p_only_now: false })
       if (!error && !data?.length) {
         const mode = await extractMode()
-        ;({ data, error } = await db.rpc('claim_job', { p_types: ['extract'], p_only_now: mode.onlyNow }))
+        const wanted = mode.onlyNow ? await nowRequest() : 0
+        ;({ data, error } = await db.rpc('claim_job', { p_types: ['extract'], p_only_now: mode.onlyNow && !wanted }))
+        if (!error && wanted) {
+          const got = data?.[0]
+          if (!got) { log.info('extract_now: nothing left in the queue, request cleared'); await setNowRequest(0) }
+          else if (got.payload?.now !== true) {
+            got.boosted = true
+            await setNowRequest(wanted - 1)
+            log.info(`extract_now: job ${got.id} runs now (${wanted - 1} left)`)
+          }
+        }
       }
       if (error) { log.error('claim_job:', error.message); return }
       const job = data?.[0]
@@ -139,6 +164,7 @@ async function stop() {
   if (current) {
     // The job will run again; this try does not count.
     await finish(current, { status: 'queued', tries: Math.max(0, current.tries - 1), error: 'interrompu par un redémarrage du worker' })
+    if (current.boosted) await setNowRequest((await nowRequest()) + 1)
   }
   process.exit(0)
 }
