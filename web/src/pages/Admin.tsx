@@ -30,7 +30,14 @@ type Window = { start_hour: number; end_hour: number; per_night: number; timezon
 // them, the window is opened from the current hour, and put back once N papers have been taken.
 type Boost = { window: Window; target: number; since: string }
 
-const hourIn = (tz: string) => Number(new Intl.DateTimeFormat('fr-FR', { timeZone: tz, hour: 'numeric', hourCycle: 'h23' }).format(new Date()))
+// fr-FR formats the hour as "14 h": read the hour part only.
+const hourIn = (tz: string) => Number(new Intl.DateTimeFormat('fr-FR', { timeZone: tz, hour: 'numeric', hourCycle: 'h23' })
+  .formatToParts(new Date()).find((p) => p.type === 'hour')?.value)
+/** The night window opened from the current hour until its usual end. */
+const openWindow = (night: Window): Window => {
+  const h = hourIn(night.timezone ?? 'Europe/Paris')
+  return { ...night, start_hour: h, end_hour: h === night.end_hour ? (h + 1) % 24 : night.end_hour }
+}
 
 const IMPORT_SOURCES = ['ups', 'upsti', 'prof', 'cahier_de_prepa', 'doc_solus', 'me', 'other'] as const
 
@@ -198,6 +205,13 @@ function ExtractionPanel({ exams, exStats, jobs, onChange }: { exams: Exam[]; ex
     await supabase.from('app_settings').delete().eq('key', 'extract_boost')
     setBoost(null)
   }
+  // A window saved without a start hour (first version of this page) is opened again.
+  useEffect(() => {
+    if (boost && win && !Number.isFinite(win.start_hour)) {
+      supabase.from('app_settings').upsert({ key: 'extract_window', value: openWindow(boost.window) }).then(onChange)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [boost, win])
   useEffect(() => {
     if (boost && jobs.length && (boostLeft === 0 || nightQueued === 0)) endBoost().then(onChange)
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -233,9 +247,8 @@ function ExtractionPanel({ exams, exStats, jobs, onChange }: { exams: Exam[]; ex
       // Older worker: open the night window from this hour until its usual end.
       const night = boost?.window ?? win
       const value: Boost = boost ? { ...boost, target: boost.target + fromQueue } : { window: night, target: fromQueue, since: new Date().toISOString() }
-      const h = hourIn(night.timezone ?? 'Europe/Paris')
       const b = await supabase.from('app_settings').upsert({ key: 'extract_boost', value })
-      const w = b.error ? b : await supabase.from('app_settings').upsert({ key: 'extract_window', value: { ...night, start_hour: h, end_hour: h === night.end_hour ? (h + 1) % 24 : night.end_hour } })
+      const w = b.error ? b : await supabase.from('app_settings').upsert({ key: 'extract_window', value: openWindow(night) })
       if (w.error) { alert(w.error.message); setNowBusy(false); return }
     }
     left -= fromQueue
