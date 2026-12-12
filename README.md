@@ -58,7 +58,9 @@ cd web && npm install && npm run dev   # http://localhost:5173/annales-tsi/
 - Worker: `systemctl --user status annales-worker`, logs `journalctl --user -u annales-worker -f`.
   Model and PDF thresholds: `server/worker/config.json` (restart after a change). Night window and papers
   per night: `app_settings.extract_window` (default 1 h - 7 h Europe/Paris, 6 per night). The admin page's
-  "Extraire" button queues a job with `{"now": true}`, which skips the window.
+  "Extraire" button queues a job with `{"now": true}`, which skips the window. "Extraire tout de suite N sujets"
+  (worker v6) sets `app_settings.extract_now = {"remaining": N}`: the worker then takes the next N queued
+  extraction jobs at once, whatever the hour, and counts the request down (papers not queued yet get a `{"now": true}` job).
   Claude runs with: read only inside its temp folder, write only in `out/`, no shell, no web, no MCP,
   no project settings, and an environment without the secrets. Failed working folders are kept in
   `~/.cache/annales-worker/failed/<job id>`.

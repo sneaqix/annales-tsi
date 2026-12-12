@@ -22,6 +22,8 @@ async function queueExtract(payload: Record<string, unknown>): Promise<string | 
 const FIGURE_PLACEHOLDER = /^>[ \t]*\*\*\[[^\]\n]+\]\*\*/m
 // First worker version that crops figures and runs {"figures_only": true} jobs.
 const FIGURES_WORKER_VERSION = 4
+// First worker version that reads app_settings.extract_now (papers to extract right away).
+const NOW_WORKER_VERSION = 6
 
 const IMPORT_SOURCES = ['ups', 'upsti', 'prof', 'cahier_de_prepa', 'doc_solus', 'me', 'other'] as const
 
@@ -142,11 +144,15 @@ function ExtractionPanel({ exams, exStats, jobs, onChange }: { exams: Exam[]; ex
   const [withPlaceholders, setWithPlaceholders] = useState<Set<number>>(new Set())
   const [win, setWin] = useState<{ start_hour: number; end_hour: number; per_night: number } | null>(null)
   const [msg, setMsg] = useState<string | null>(null)
+  const [nowLeft, setNowLeft] = useState(0)
+  const [nowCount, setNowCount] = useState('3')
+  const [nowBusy, setNowBusy] = useState(false)
   useEffect(() => {
-    supabase.from('app_settings').select('key, value').in('key', ['worker_heartbeat', 'extract_window']).then(({ data }) => {
+    supabase.from('app_settings').select('key, value').in('key', ['worker_heartbeat', 'extract_window', 'extract_now']).then(({ data }) => {
       for (const r of data ?? []) {
         if (r.key === 'worker_heartbeat') setHb(r.value)
         if (r.key === 'extract_window') setWin(r.value)
+        if (r.key === 'extract_now') setNowLeft(Math.max(0, Number(r.value?.remaining) || 0))
       }
     })
   }, [jobs])
@@ -164,6 +170,11 @@ function ExtractionPanel({ exams, exStats, jobs, onChange }: { exams: Exam[]; ex
   const figurePending = exams.filter((e) => e.local_pdf_path && withPlaceholders.has(e.id) && !figuresTried.has(e.id) && !activeJob(jobs, 'exam_id', e.id))
   const pending = exams.filter((e) => e.local_pdf_path && !exStats[e.id]?.total && !activeJob(jobs, 'exam_id', e.id))
   const queued = jobs.filter((j) => j.status === 'queued').length
+  // Papers that can be extracted right away: night jobs already queued (worker v6 reads the request),
+  // then papers not queued yet (a {"now": true} job, any worker version).
+  const nowReady = Number(hb?.version ?? 0) >= NOW_WORKER_VERSION
+  const nightQueued = jobs.filter((j) => j.status === 'queued' && !j.payload.now).length
+  const nowAvailable = (nowReady ? Math.max(0, nightQueued - nowLeft) : 0) + pending.length
   const recent = jobs.filter((j) => j.status !== 'queued').slice(0, 12)
   const label = (j: Job) => {
     const e = exams.find((x) => x.id === Number(j.payload.exam_id ?? j.result?.exam_id))
@@ -177,6 +188,33 @@ function ExtractionPanel({ exams, exStats, jobs, onChange }: { exams: Exam[]; ex
     let n = 0
     for (const e of figurePending) if (!(await queueExtract({ exam_id: e.id, figures_only: true }))) n++
     setMsg(`${n} sujet(s) mis en file pour les schémas.`)
+    onChange()
+  }
+
+  async function extractNow() {
+    const n = Math.min(Math.max(1, Math.floor(Number(nowCount) || 0)), nowAvailable)
+    if (!n) return
+    if (!confirm(`Extraire ${n} sujet(s) tout de suite, sans attendre la nuit ? Chaque sujet prend quelques minutes sur l’abonnement Claude.`)) return
+    setNowBusy(true)
+    let left = n
+    // 1. Night jobs already queued: the worker takes them now, oldest first.
+    const fromQueue = nowReady ? Math.min(left, Math.max(0, nightQueued - nowLeft)) : 0
+    if (fromQueue) {
+      const { error } = await supabase.from('app_settings').upsert({ key: 'extract_now', value: { remaining: nowLeft + fromQueue, at: new Date().toISOString() } })
+      if (error) { alert(error.message); setNowBusy(false); return }
+      left -= fromQueue
+    }
+    // 2. Papers not queued yet: queued with {"now": true}.
+    let added = 0
+    for (const e of pending.slice(0, left)) if (!(await queueExtract({ exam_id: e.id, now: true }))) added++
+    setNowBusy(false)
+    setMsg(`${fromQueue + added} sujet(s) à extraire tout de suite.`)
+    onChange()
+  }
+
+  async function cancelNow() {
+    const { error } = await supabase.from('app_settings').upsert({ key: 'extract_now', value: { remaining: 0, at: new Date().toISOString() } })
+    if (error) alert(error.message)
     onChange()
   }
 
@@ -202,6 +240,22 @@ function ExtractionPanel({ exams, exStats, jobs, onChange }: { exams: Exam[]; ex
         </button>
         <span className="legend">{queued} en file{msg ? ` · ${msg}` : ''}</span>
       </div>
+      <div className="row-actions extract-now">
+        <label className="legend" htmlFor="extract-now-count">Extraire tout de suite</label>
+        <input id="extract-now-count" type="number" inputMode="numeric" min={1} max={Math.max(1, nowAvailable)}
+          value={nowCount} onChange={(e) => setNowCount(e.target.value)} disabled={!nowAvailable || nowBusy} />
+        <span className="legend">sujet(s)</span>
+        <button type="button" className="primary small" disabled={!nowAvailable || nowBusy || !(Number(nowCount) >= 1)} onClick={extractNow}>
+          {nowBusy ? 'Envoi…' : 'Lancer'}
+        </button>
+        <span className="legend">
+          {nowAvailable ? `${nowAvailable} disponible(s)` : 'aucun sujet en attente'}
+          {nowLeft > 0 && <> · {nowLeft} en cours d’envoi au PC · <button type="button" className="link-button" onClick={cancelNow}>annuler</button></>}
+        </span>
+      </div>
+      {!nowReady && hb && nightQueued > 0 && (
+        <p className="legend">Les {nightQueued} sujet(s) déjà en file pour la nuit ne peuvent pas encore passer tout de suite : le PC doit d’abord recevoir la mise à jour (worker v{hb.version ?? '?'}, il faut la v{NOW_WORKER_VERSION}). Les sujets pas encore en file, eux, marchent déjà.</p>
+      )}
       {(figurePending.length > 0 || !figuresReady) && (
         <div className="row-actions">
           <button type="button" className="ghost small" disabled={!figurePending.length || !figuresReady} onClick={queueFigures}>
