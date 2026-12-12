@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { openPdf, uploadDocument, useFileServerState, type UploadParams } from '../lib/fileServer'
 import { supabase } from '../lib/supabase'
 import { OldPapersImport } from './OldPapersImport'
+import { cellLabel, epreuveColumns } from '../lib/epreuveColumns'
 import { KIND_LABELS, SOURCE_LABELS, type Bank, type DocumentRow, type Exam, type Job } from '../lib/types'
 
 // Admin page: collected papers (bank x year x paper) and manual import of documents.
@@ -89,7 +90,7 @@ function Coverage({ banks, exams, docs, pcOnline, exStats, jobs, onChange }: { b
     <>
       {banks.map((bank) => {
         const list = exams.filter((e) => e.bank_code === bank.code)
-        const keys = [...new Set(list.map((e) => e.epreuve_key))].sort()
+        const { columns, find } = epreuveColumns(list)
         const years = [...new Set(list.map((e) => e.year))].sort((a, b) => b - a)
         if (!list.length) return null
         return (
@@ -99,19 +100,21 @@ function Coverage({ banks, exams, docs, pcOnline, exStats, jobs, onChange }: { b
             <div className="table-wrap">
               <table className="coverage">
                 <thead>
-                  <tr><th>Année</th>{keys.map((k) => <th key={k}>{list.find((e) => e.epreuve_key === k)?.epreuve_label ?? k}</th>)}</tr>
+                  <tr><th>Année</th>{columns.map((c) => <th key={c.id}>{c.label}</th>)}</tr>
                 </thead>
                 <tbody>
                   {years.map((y) => (
                     <tr key={y}>
                       <th>{y}</th>
-                      {keys.map((k) => {
-                        const ex = list.find((e) => e.year === y && e.epreuve_key === k)
-                        if (!ex) return <td key={k} className="missing">—</td>
+                      {columns.map((c) => {
+                        const ex = find(y, c.id)
+                        if (!ex) return <td key={c.id} className="missing">—</td>
+                        const name = cellLabel(ex, c)
                         const n = docs.filter((d) => d.exam_id === ex.id && d.kind === 'solution').length
                         return (
-                          <td key={k}>
+                          <td key={c.id}>
                             <div className="cell">
+                              {name && <span className="tag name">{name}</span>}
                               {ex.local_pdf_path
                                 ? <PdfButton path={`/files/exam/${ex.id}/subject`} label="Sujet" disabled={!pcOnline} />
                                 : <span className="tag missing">pas de sujet</span>}
