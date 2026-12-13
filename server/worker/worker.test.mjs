@@ -9,6 +9,8 @@ import { garbledCount } from './pdf.mjs'
 import { exerciseText } from '../shared/embed.mjs'
 import { windowState } from './schedule.mjs'
 import { readHints, readSolution } from './train.mjs'
+import { parseReset, isUsageLimit } from './claude.mjs'
+import { pickRequeue } from './requeue.mjs'
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'worker-test-'))
 const LONG = 'Soit $f$ la fonction définie sur $\\mathbb{R}$ par $f(x) = e^{-x^2}$. **Q 1.** Montrer que…'
@@ -142,4 +144,34 @@ test('placeholders of old extractions are found and replaced', () => {
 
 test('figures do not pollute the indexed text', () => {
   assert.equal(exerciseText({ statement_latex: 'A ![Figure 1 : Circuit](figures/exam-1/a.png) B' }, null, 500), '\n\nA Figure 1 : Circuit B')
+})
+
+test('limite d’abonnement : message actuel reconnu', () => {
+  const msg = "You've hit your 5-hour limit · resets 3:40am (Europe/Paris)"
+  assert.ok(isUsageLimit(`claude a échoué (code 1) : ${msg}`))
+  assert.ok(isUsageLimit("You've hit your weekly limit · resets Dec 16, 3pm (Europe/Paris)"))
+  assert.ok(isUsageLimit('Claude usage limit reached|1765000000'))
+  assert.ok(!isUsageLimit('figures.json illisible'))
+})
+
+test('limite d’abonnement : heure de reprise', () => {
+  // 13/12 à 02:34 à Paris (UTC+1) → reprise le jour même à 03:40 Paris = 02:40 UTC
+  const now = new Date('2026-12-13T01:34:00Z')
+  assert.equal(parseReset("You've hit your 5-hour limit · resets 3:40am (Europe/Paris)", now)?.toISOString(), '2026-12-13T02:40:00.000Z')
+  // 22:10 → 1am le lendemain
+  assert.equal(parseReset('resets 1am (Europe/Paris)', new Date('2026-12-13T21:10:00Z'))?.toISOString(), '2026-12-14T00:00:00.000Z')
+  // midi, et heure d'été (UTC+2)
+  assert.equal(parseReset('resets 12pm (Europe/Paris)', new Date('2026-07-01T06:00:00Z'))?.toISOString(), '2026-07-01T10:00:00.000Z')
+  // avec une date
+  assert.equal(parseReset("You've hit your weekly limit · resets Dec 16, 3pm (Europe/Paris)", now)?.toISOString(), '2026-12-16T14:00:00.000Z')
+  // ancien format, et rien
+  assert.equal(parseReset('limit|1765000000')?.getTime(), 1765000000000)
+  assert.equal(parseReset('rien à voir'), null)
+})
+
+test('jobs abandonnés sur la limite : un par sujet, jamais un sujet déjà couvert', () => {
+  const ex = (id, exam) => ({ id, type: 'extract', payload: { exam_id: exam } })
+  const lost = [ex(5, 1), ex(3, 1), ex(7, 2), ex(9, 3), { id: 11, type: 'hint', payload: {} }, ex(12, null)]
+  const live = [{ type: 'extract', payload: { exam_id: 2 } }, { type: 'hint', payload: { exam_id: 3 } }]
+  assert.deepEqual(pickRequeue(lost, live), [3, 9, 11])
 })

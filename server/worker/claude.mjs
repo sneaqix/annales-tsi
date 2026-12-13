@@ -15,14 +15,65 @@ export class UsageLimitError extends Error {
   constructor(message, resetAt) { super(message); this.resetAt = resetAt }
 }
 
-/** Finds the reset time in a usage-limit message ("…|1765000000" or "resets 3am"), if any. */
-export function parseReset(/** @type {string} */ text) {
-  const epoch = /\|(\d{10})\b/.exec(text)
-  if (epoch) return new Date(Number(epoch[1]) * 1000)
-  return null
+const MONTHS = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 }
+
+/** Offset (ms) of a time zone at a given instant: local wall time in `tz` minus UTC. */
+function tzOffset(/** @type {number} */ t, /** @type {string} */ tz) {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
+    timeZone: tz, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
+  }).formatToParts(new Date(t)).map((p) => [p.type, p.value]))
+  return Date.UTC(+parts.year, +parts.month - 1, +parts.day, +parts.hour, +parts.minute, +parts.second) - Math.floor(t / 1000) * 1000
 }
 
-const LIMIT_RE = /usage limit|limit reached|rate.?limit|out of (extra )?usage|quota/i
+/** UTC instant of a wall-clock time in `tz`. */
+function zoned(/** @type {number} */ y, /** @type {number} */ mo, /** @type {number} */ d, /** @type {number} */ h, /** @type {number} */ mi, /** @type {string} */ tz) {
+  const guess = Date.UTC(y, mo, d, h, mi)
+  const t = guess - tzOffset(guess, tz)
+  return t - (tzOffset(t, tz) - tzOffset(guess, tz)) // passage heure d'été / d'hiver
+}
+
+/**
+ * Finds the reset time in a usage-limit message, if any:
+ *   "…|1765000000", "resets 3:40am (Europe/Paris)", "resets 3am", "resets Dec 16, 3pm (Europe/Paris)".
+ * Without a time zone in the message, the worker's own zone is used.
+ */
+export function parseReset(/** @type {string} */ text, now = new Date()) {
+  const epoch = /\|(\d{10})\b/.exec(text)
+  if (epoch) return new Date(Number(epoch[1]) * 1000)
+  const m = /resets\s+(?:([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2}),?\s*(?:at\s+)?)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:\(([^)]+)\))?/i.exec(text)
+  if (!m) return null
+  let tz = m[6]?.trim() || Intl.DateTimeFormat().resolvedOptions().timeZone
+  try { new Intl.DateTimeFormat('en-US', { timeZone: tz }) } catch { tz = Intl.DateTimeFormat().resolvedOptions().timeZone }
+  let h = Number(m[3])
+  const mi = Number(m[4] ?? 0)
+  const ap = m[5]?.toLowerCase()
+  if (ap === 'pm' && h < 12) h += 12
+  if (ap === 'am' && h === 12) h = 0
+  if (h > 23 || mi > 59) return null
+  // Today's date in that zone.
+  const local = new Date(now.getTime() + tzOffset(now.getTime(), tz))
+  let y = local.getUTCFullYear()
+  let mo = local.getUTCMonth()
+  let d = local.getUTCDate()
+  const month = m[1] ? MONTHS[/** @type {keyof typeof MONTHS} */ (m[1].toLowerCase())] : undefined
+  if (month !== undefined) {
+    mo = month
+    d = Number(m[2])
+    if (zoned(y, mo, d, h, mi, tz) < now.getTime() - 86400_000) y += 1
+    return new Date(zoned(y, mo, d, h, mi, tz))
+  }
+  let t = zoned(y, mo, d, h, mi, tz)
+  if (t <= now.getTime()) t = zoned(y, mo, d + 1, h, mi, tz)
+  return new Date(t)
+}
+
+// "You've hit your 5-hour limit · resets 3:40am (Europe/Paris)" is today's wording.
+const LIMIT_RE = /usage limit|limit reached|rate.?limit|out of (extra )?usage|quota|hit your [\w -]*limit/i
+
+/** True if Claude's error text is a subscription usage limit (the job should wait, not fail). */
+export function isUsageLimit(/** @type {string} */ text) {
+  return LIMIT_RE.test(text)
+}
 
 /**
  * @param {{ cwd: string, prompt: string, timeoutMs?: number, model?: string }} opts
@@ -65,7 +116,7 @@ export function runClaude({ cwd, prompt, timeoutMs = 40 * 60_000, model }) {
       try { data = JSON.parse(out) } catch { /* not JSON */ }
       const text = `${data?.result ?? ''}\n${err}\n${data ? '' : out}`
       if (!data || data.is_error || code !== 0) {
-        if (LIMIT_RE.test(text)) return reject(new UsageLimitError(text.trim().slice(0, 300), parseReset(text)))
+        if (isUsageLimit(text)) return reject(new UsageLimitError(text.trim().slice(0, 300), parseReset(text)))
         return reject(new Error(`claude a échoué (code ${code}) : ${text.trim().slice(0, 500)}`))
       }
       resolve({
