@@ -175,3 +175,22 @@ test('jobs abandonnés sur la limite : un par sujet, jamais un sujet déjà couv
   const live = [{ type: 'extract', payload: { exam_id: 2 } }, { type: 'hint', payload: { exam_id: 3 } }]
   assert.deepEqual(pickRequeue(lost, live), [3, 9, 11])
 })
+
+test('résumé pour dell-dashboard : comptages seulement, fichier en chmod 600', async () => {
+  const { buildDashboard, writeDashboard } = await import('./dashboard.mjs')
+  const calls = []
+  // Faux client Supabase : chaque filtre est enregistré, le comptage dépend du statut demandé.
+  const chain = (st) => {
+    const q = { _f: {}, eq(k, v) { q._f[k] = v; return q }, gte(k, v) { q._f[k + '>='] = v; return q }, order() { return q }, limit() { return Promise.resolve({ data: [{ updated_at: '2026-12-14T03:00:00Z' }] }) },
+      then(res) { calls.push(q._f); return Promise.resolve({ count: { queued: 109, running: 1, done: 12, error: 0 }[q._f.status] ?? 0, error: null }).then(res) } }
+    return q
+  }
+  const db = { from: () => ({ select: () => chain() }) }
+  const d = await buildDashboard(db, { worker: { version: '7' }, window: { start_hour: 1, end_hour: 7 }, now: Date.parse('2026-12-14T08:00:00Z') })
+  assert.deepEqual(d.extract, { queued: 109, running: 1, done24: 12, errors24: 0, lastDoneAt: '2026-12-14T03:00:00Z' })
+  assert.ok(calls.some((f) => f['updated_at>='] === '2026-12-13T08:00:00.000Z'))
+  const file = path.join(dir, 'dash', 'dashboard.json')
+  writeDashboard(d, file)
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600)
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).extract.queued, 109)
+})

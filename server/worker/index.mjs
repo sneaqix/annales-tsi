@@ -18,6 +18,7 @@ import { startEmbedder } from './embedder.mjs'
 import { handleExtract } from './extract.mjs'
 import { handleHint, handleSolution } from './train.mjs'
 import { windowState } from './schedule.mjs'
+import { buildDashboard, writeDashboard } from './dashboard.mjs'
 
 loadEnv()
 const CONFIG_FILE = process.env.WORKER_CONFIG || new URL('./config.json', import.meta.url)
@@ -132,6 +133,7 @@ async function tick() {
       current = job
       await runJob(job)
       current = null
+      dashboard(true)
     }
   } catch (e) {
     log.error('tick', e)
@@ -140,7 +142,22 @@ async function tick() {
   }
 }
 
+// Résumé local pour le tableau de bord du Dell : toutes les 2 min et après chaque job.
+let lastDashboard = 0
+async function dashboard(force = false) {
+  if (!force && Date.now() - lastDashboard < 2 * 60_000) return
+  lastDashboard = Date.now()
+  try {
+    const w = await settings()
+    const worker = { version: VERSION, model: cfg.model, busy: Boolean(current), paused_until: pausedUntil > Date.now() ? new Date(pausedUntil).toISOString() : null }
+    writeDashboard(await buildDashboard(db, { worker, window: { start_hour: w.start_hour, end_hour: w.end_hour, per_night: w.per_night, timezone: w.timezone } }))
+  } catch (e) {
+    log.warn('dashboard:', /** @type {Error} */ (e).message)
+  }
+}
+
 async function heartbeat() {
+  dashboard()
   const value = { at: new Date().toISOString(), version: VERSION, model: cfg.model, busy: Boolean(current), job: current?.id ?? null, paused_until: pausedUntil > Date.now() ? new Date(pausedUntil).toISOString() : null }
   const { error } = await db.from('app_settings').upsert({ key: 'worker_heartbeat', value })
   if (error) log.warn('heartbeat:', error.message)
