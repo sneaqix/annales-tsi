@@ -13,6 +13,7 @@ import { createClient } from '@supabase/supabase-js'
 import WebSocket from 'ws'
 import { loadEnv, log, required } from '../shared/env.mjs'
 import { UsageLimitError } from './claude.mjs'
+import { LIMIT_ERROR_PATTERN, pickRequeue } from './requeue.mjs'
 import { startEmbedder } from './embedder.mjs'
 import { handleExtract } from './extract.mjs'
 import { handleHint, handleSolution } from './train.mjs'
@@ -29,7 +30,7 @@ const db = createClient(`https://${required('SUPABASE_PROJECT_REF')}.supabase.co
 const HANDLERS = { extract: handleExtract, hint: handleHint, solution: handleSolution }
 // Users wait for these: they go first and run at any hour.
 const INTERACTIVE = ['hint', 'solution']
-const VERSION = '6' // 4: figures cropped from the PDF (figures_only jobs); 5: nightly quota counts finished jobs; 6: app_settings.extract_now
+const VERSION = '7' // 4: figures cropped from the PDF (figures_only jobs); 5: nightly quota counts finished jobs; 6: app_settings.extract_now; 7: « You've hit your … limit » reconnu comme limite d'abonnement
 
 let busy = false
 let pausedUntil = 0
@@ -145,10 +146,35 @@ async function heartbeat() {
   if (error) log.warn('heartbeat:', error.message)
 }
 
+// Avant la v7, le message « You've hit your … limit » n'était pas reconnu : ces jobs ont été
+// abandonnés après 3 essais au lieu d'attendre la reprise. On remet dans la file ceux dont le
+// sujet n'a été ni extrait ni redemandé depuis (un par sujet). Les autres restent en erreur.
+async function requeueLimitFailures() {
+  const { data: lost, error } = await db.from('jobs').select('id,type,payload').eq('status', 'error').ilike('error', LIMIT_ERROR_PATTERN)
+  if (error) return log.warn('requeue of limit-failed jobs:', error.message)
+  if (!lost?.length) return
+  const { data: live, error: e2 } = await db.from('jobs').select('type,payload').neq('status', 'error')
+  if (e2) return log.warn('requeue of limit-failed jobs:', e2.message)
+  const ids = pickRequeue(lost, live ?? [])
+  const skipped = lost.filter((j) => !ids.includes(j.id)).map((j) => j.id)
+  if (ids.length) {
+    const { error: e3 } = await db.from('jobs')
+      .update({ status: 'queued', tries: 0, error: null, run_after: new Date().toISOString() }).in('id', ids)
+    if (e3) return log.warn('requeue of limit-failed jobs:', e3.message)
+    log.warn(`${ids.length} job(s) failed on the usage limit put back in the queue: ${ids.join(', ')}`)
+  }
+  if (skipped.length) {
+    // Sujet déjà couvert : on change le message pour ne plus les reconsidérer à chaque démarrage.
+    await db.from('jobs').update({ error: 'limite d’abonnement (avant v7) ; sujet déjà extrait ou redemandé : non relancé' }).in('id', skipped)
+    log.info(`${skipped.length} job(s) failed on the usage limit left as is (paper already covered): ${skipped.join(', ')}`)
+  }
+}
+
 async function main() {
   log.info(`annales-worker v${VERSION} starting, model ${cfg.model}`)
   const { data: n } = await db.rpc('requeue_stale_jobs')
   if (n) log.warn(`${n} stale job(s) put back in the queue`)
+  await requeueLimitFailures()
   db.channel('jobs-inserts')
     .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'jobs' }, () => { tick() })
     .subscribe((status) => log.info(`realtime: ${status}`))
